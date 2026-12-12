@@ -5,6 +5,7 @@ from __future__ import annotations
 from mcp.server import MCPServer
 
 from procurement_mcp.tools.acquisition import register_acquisition_tools
+from procurement_mcp.tools.batch import register_batch_tools
 from procurement_mcp.tools.catalogs import register_catalog_tools
 from procurement_mcp.tools.discovery import register_discovery_tools
 from procurement_mcp.tools.materialization import register_materialization_tools
@@ -21,5 +22,6 @@ def register_tools(server: MCPServer) -> None:
     register_acquisition_tools(server)
     register_materialization_tools(server)
     register_procure_tools(server)
+    register_batch_tools(server)
     register_catalog_tools(server)
     register_provider_tools(server)

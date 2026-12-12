@@ -46,6 +46,8 @@ MainTexPath = Annotated[
 StartOffset = Annotated[int, Field(ge=0)]
 SearchLimit = Annotated[int, Field(ge=1, le=100)]
 RelatedLimit = Annotated[int, Field(ge=1, le=50)]
+BatchIdentifierList = Annotated[list[NonEmptyIdentifier], Field(min_length=1)]
+BatchWaitSeconds = Annotated[float, Field(ge=0.0, le=60.0)]
 
 
 class ArticleCatalogDescriptorResponse(DomainModel):

@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 
 from procurement.application import ProcurementApplication
+from procurement.operations.batch import BatchProcureManager
 from procurement.runtime.concurrency import await_boundary
 
 
@@ -21,3 +22,4 @@ class AppContext:
     """MCP-owned procurement application state."""
 
     application: ProcurementApplication
+    batches: BatchProcureManager

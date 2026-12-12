@@ -13,37 +13,11 @@ from typing import Any, TextIO
 from procurement.application import ProcurementApplication
 from procurement.composition import build_application
 from procurement.domain.acquisition.planning import ArtifactKind
-from procurement.domain.procure import ProcureRequest
-from procurement.errors import (
-    ProcurementError,
-    ProviderHttpError,
-    ProviderRateLimitError,
-)
-from procurement.identifiers import artifact_slug, split_arxiv_id
+from procurement.domain.batch import BatchItemRecord, BatchProcureRequest
+from procurement.errors import ProcurementError
+from procurement.operations.batch import run_batch_procure
 
 _VALID_ARTIFACTS: frozenset[str] = frozenset({"source", "pdf", "html"})
-
-
-def _is_rate_limit_exception(exc: BaseException) -> bool:
-    if isinstance(exc, ProviderRateLimitError):
-        return True
-    if isinstance(exc, ProviderHttpError) and exc.status_code == 429:
-        return True
-    text = str(exc).casefold()
-    return "429" in text or "rate limit" in text or "too many requests" in text
-
-
-def _outcome_has_rate_limit(result: Any) -> str | None:
-    acquisition = getattr(result, "acquisition", None)
-    if acquisition is None:
-        return None
-    for outcome in getattr(acquisition, "outcomes", ()):
-        if getattr(outcome, "status", None) == "failed":
-            error = str(getattr(outcome, "error", "") or "")
-            lower = error.casefold()
-            if "429" in lower or "rate limit" in lower or "too many requests" in lower:
-                return error
-    return None
 
 
 def _parse_artifacts(raw: str) -> tuple[ArtifactKind, ...]:
@@ -82,6 +56,30 @@ def _emit(stream: TextIO, payload: dict[str, Any]) -> None:
     stream.flush()
 
 
+def _item_to_event(item: BatchItemRecord) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        "event": "item",
+        "identifier": item.identifier,
+        "slug": item.slug,
+        "status": item.status,
+    }
+    if item.reason is not None:
+        event["reason"] = item.reason
+    if item.error is not None:
+        event["error"] = item.error
+    if item.status == "deposited":
+        event["forms"] = list(item.forms)
+        event["outcomes"] = [
+            {
+                "kind": outcome.kind,
+                "status": outcome.status,
+                "error": outcome.error,
+            }
+            for outcome in item.outcomes
+        ]
+    return event
+
+
 async def run_batch(
     application: ProcurementApplication,
     *,
@@ -95,173 +93,31 @@ async def run_batch(
 ) -> dict[str, Any]:
     """Run sequential procurement over identifiers, emitting one JSONL event per item."""
 
-    if application.procure is None or application.catalogs is None:
-        raise RuntimeError("procure and catalog services are required for batch execution")
-
-    snapshot = await asyncio.to_thread(application.catalogs.inspect, catalog)
-    existing_slugs: set[str] = {slug.casefold() for slug in snapshot.slugs}
-
-    deposited = 0
-    skipped = 0
-    failed = 0
-    halted_by_rate_limit = False
-    remaining: list[str] = []
-    provider_key = provider.casefold()
-
-    for index, raw_id in enumerate(identifiers):
-        resolved_id = raw_id
-        slug: str | None = None
-        try:
-            if provider_key == "arxiv":
-                parsed = split_arxiv_id(raw_id)
-                if parsed.version is not None:
-                    resolved_id = parsed.versioned
-                    slug = artifact_slug(provider, resolved_id)
-                else:
-                    work = await application.discovery.get_work(raw_id, source="arxiv")
-                    if work.arxiv_id:
-                        resolved_id = work.arxiv_id
-                        slug = artifact_slug(provider, resolved_id)
-            else:
-                slug = artifact_slug(provider, resolved_id)
-        except Exception as exc:
-            if _is_rate_limit_exception(exc):
-                failed += 1
-                _emit(
-                    output,
-                    {
-                        "event": "item",
-                        "identifier": raw_id,
-                        "slug": slug,
-                        "status": "rate_limited",
-                        "error": str(exc),
-                    },
-                )
-                if not continue_on_rate_limit:
-                    halted_by_rate_limit = True
-                    remaining = list(identifiers[index:])
-                    break
-                continue
-            failed += 1
-            _emit(
-                output,
-                {
-                    "event": "item",
-                    "identifier": raw_id,
-                    "slug": slug,
-                    "status": "failed",
-                    "error": str(exc),
-                },
-            )
-            continue
-
-        if slug is not None and slug.casefold() in existing_slugs:
-            skipped += 1
-            _emit(
-                output,
-                {
-                    "event": "item",
-                    "identifier": raw_id,
-                    "slug": slug,
-                    "status": "skipped",
-                    "reason": "already_materialized",
-                },
-            )
-            continue
-
-        try:
-            result = await application.procure.procure(
-                ProcureRequest(
-                    provider=provider,
-                    identifier=resolved_id,
-                    catalog=catalog,
-                    artifacts=artifacts,
-                )
-            )
-        except Exception as exc:
-            if _is_rate_limit_exception(exc):
-                failed += 1
-                _emit(
-                    output,
-                    {
-                        "event": "item",
-                        "identifier": raw_id,
-                        "slug": slug,
-                        "status": "rate_limited",
-                        "error": str(exc),
-                    },
-                )
-                if not continue_on_rate_limit:
-                    halted_by_rate_limit = True
-                    remaining = list(identifiers[index:])
-                    break
-                continue
-            failed += 1
-            _emit(
-                output,
-                {
-                    "event": "item",
-                    "identifier": raw_id,
-                    "slug": slug,
-                    "status": "failed",
-                    "error": str(exc),
-                },
-            )
-            continue
-
-        manifest = result.acquisition.manifest
-        landed_slug = manifest.slug if manifest is not None else slug
-        if landed_slug is not None:
-            existing_slugs.add(landed_slug.casefold())
-        forms = [form.kind for form in manifest.forms] if manifest is not None else []
-        rate_limit_warning = _outcome_has_rate_limit(result)
-        deposited += 1
-        _emit(
-            output,
-            {
-                "event": "item",
-                "identifier": raw_id,
-                "slug": landed_slug,
-                "status": "deposited",
-                "forms": forms,
-                "outcomes": [
-                    {
-                        "kind": outcome.kind,
-                        "status": outcome.status,
-                        "error": outcome.error,
-                    }
-                    for outcome in result.acquisition.outcomes
-                ],
-            },
-        )
-        if rate_limit_warning is not None and not continue_on_rate_limit:
-            halted_by_rate_limit = True
-            remaining = list(identifiers[index + 1 :])
-            break
-
-    inventory_rebuilt = False
-    inventory_count: int | None = None
-    if rebuild_inventory and deposited > 0:
-        rebuilt = await asyncio.to_thread(
-            application.catalogs.rebuild,
-            catalog,
-            force=True,
-        )
-        inventory_rebuilt = True
-        inventory_count = rebuilt.article_count
-
+    request = BatchProcureRequest(
+        catalog=catalog,
+        identifiers=tuple(identifiers),
+        provider=provider,
+        artifacts=artifacts,
+        rebuild_inventory=rebuild_inventory,
+        continue_on_rate_limit=continue_on_rate_limit,
+    )
+    outcome = await run_batch_procure(
+        application,
+        request,
+        on_item=lambda item: _emit(output, _item_to_event(item)),
+    )
     summary = {
         "event": "summary",
-        "catalog": catalog,
-        "provider": provider,
-        "total": len(identifiers),
-        "deposited": deposited,
-        "skipped": skipped,
-        "failed": failed,
-        "halted_by_rate_limit": halted_by_rate_limit,
-        "remaining": remaining,
-        "inventory_rebuilt": inventory_rebuilt,
-        "inventory_article_count": inventory_count,
+        "catalog": outcome.catalog,
+        "provider": outcome.provider,
+        "total": outcome.total,
+        "deposited": outcome.deposited,
+        "skipped": outcome.skipped,
+        "failed": outcome.failed,
+        "halted_by_rate_limit": outcome.halted_by_rate_limit,
+        "remaining": list(outcome.remaining),
+        "inventory_rebuilt": outcome.inventory_rebuilt,
+        "inventory_article_count": outcome.inventory_article_count,
     }
     _emit(output, summary)
     return summary

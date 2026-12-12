@@ -72,6 +72,18 @@ EXPECTED_TOOLS = (
         "Acquire one source into a catalog destination and materialize article.json in the same leaf.",
     ),
     (
+        "start_batch_procure",
+        "Start one sequential background batch procure into a catalog destination and return its job handle.",
+    ),
+    (
+        "get_batch_procure_status",
+        "Poll one batch procure job, optionally waiting up to wait_seconds for completion.",
+    ),
+    (
+        "cancel_batch_procure",
+        "Request cooperative cancellation of one running batch procure after its current item settles.",
+    ),
+    (
         "list_article_catalogs",
         "List configured catalog names and any destinations opened this session.",
     ),
@@ -96,27 +108,27 @@ EXPECTED_TOOLS = (
 EXPECTED_TOOL_SCHEMA_FINGERPRINTS = {
     "discover_search": (
         "d82470cf0f2997e44dee62b3d866a43c5a3ccf7119d5699825fa448902a7798a",
-        "ec52c38fa01ff07e0b4ed4645f3558c8699bdac8f3b0e03e5bf3ccfa046c7ca8",
+        "716ce99f7d64cde69fb9665f50ddb285e8fdd5fcb08203e3bf721023eb9157df",
     ),
     "discover_related": (
         "06583892b28100e6de23f41fb17329c9c47f1187b54dd8f8be4943d2353e98a3",
-        "5edd3f4149d2d0177028d087a62e77c733d7debb17fc62da7d249c6a534d9b7d",
+        "b3cf9175328acfad8436896799d280902e6f9b00dc2a8801538104b8876dc26c",
     ),
     "resolve_reference": (
         "92c9ba358a3a53ec8003a9c96baf6c0b6285bd02283a4e3f7da9bdbb0408a020",
-        "8cfa0b98fb53e347338424d42459d2e9883ad4c0e52d95d107aeee5a91ae7b15",
+        "02e77ef4acd2f7e20c5c9e6766ca72bc9929ea3d74c05cd769a3c62fdd94cb49",
     ),
     "get_work": (
         "82fa3feec2cfd88651aaf304d63f82cd256d8adb822e6216f2059f8a990de37b",
-        "358fa9d40645cbc69e978cdce201e2d464cc69fe1a1359801100823515c7ceaa",
+        "169faa46626073b83a94190b681cfd85f50dfe3f6832a0e7de3eafe4bae225fd",
     ),
     "prepare_source_deposit_metadata": (
         "75f3cc4e7e3eb782c6e99b1af2c1c3099ed471d41fb16283ebde840eab5017b4",
-        "126e73bee9d56850692293a801bd1384d21011e02dc4e6250423b27e3ba0a918",
+        "df3eefeaa8fe13968be8d953df5cf0e45292f0c107255291745aca9308ad6710",
     ),
     "prepare_article_metadata_by_doi": (
         "c869eccc1620f577d778882160e7103512519c384fdb0cd1a7d40df0074e1754",
-        "126e73bee9d56850692293a801bd1384d21011e02dc4e6250423b27e3ba0a918",
+        "df3eefeaa8fe13968be8d953df5cf0e45292f0c107255291745aca9308ad6710",
     ),
     "plan_artifact_acquisition": (
         "fbad6ed124918a1ccf08abcd68ac1d2020171eec9ce722da8d3e6e0d988cc1d7",
@@ -145,6 +157,18 @@ EXPECTED_TOOL_SCHEMA_FINGERPRINTS = {
     "procure_source": (
         "ca484e01a85ad25a2263a7a709c89d5170d42b4dd00d6c321aa02b2d876a36f8",
         "e39bf0f1052235912d8c71e8c63667a987fbdc67675803d8f89bdc4984f39ebc",
+    ),
+    "start_batch_procure": (
+        "9b5da433b118a8b889cf8696d229d6916ef10d364fbd83f23da560058beeba9b",
+        "7f32936891467382bf56f046b16db77e6e8c258a490b0438ea63b8ecc62da322",
+    ),
+    "get_batch_procure_status": (
+        "82c76b79baa91354837cb72091ce2d1872e8af491dcd330e1722d04ca59e72c0",
+        "7f32936891467382bf56f046b16db77e6e8c258a490b0438ea63b8ecc62da322",
+    ),
+    "cancel_batch_procure": (
+        "7c59271e0f4d519c8421d050ed11d799e12f1ac2f40254d1cf6ffb167e7f7376",
+        "7f32936891467382bf56f046b16db77e6e8c258a490b0438ea63b8ecc62da322",
     ),
     "list_article_catalogs": (
         "ef85e025d007a79adaa3e623977170de3b328742c9ca6a395b4525f1f4736e3a",
@@ -175,7 +199,9 @@ EXPECTED_INSTRUCTIONS = (
     "Semantic Scholar are metadata aggregators and never establish artifact provenance. "
     "Provider acquisition, configured local import, metadata resolution, source materialization, "
     "and article-inventory rebuild are independent operations. procure_source acquires into a "
-    "catalog destination and materializes article.json in the same leaf. An unversioned arXiv "
+    "catalog destination and materializes article.json in the same leaf. start_batch_procure, "
+    "get_batch_procure_status, and cancel_batch_procure run multi-paper sequential batches in "
+    "the background without tripping client RPC timeouts. An unversioned arXiv "
     "identifier means the latest version of that paper. acquisition.json records validated "
     "acquired "
     "bytes and custody; article.json is the canonical source-ready sentinel; "
@@ -285,7 +311,7 @@ class TestProcurementMcpRegistration(unittest.TestCase):
                 listed_prompts = {item.name: item for item in prompts.prompts}
                 self.assertEqual(
                     set(listed_prompts),
-                    {"discovery_procedure", "procurement_request"},
+                    {"discovery_procedure", "procurement_request", "batch_procurement"},
                 )
                 self.assertEqual(
                     listed_prompts["discovery_procedure"].description,
@@ -293,7 +319,11 @@ class TestProcurementMcpRegistration(unittest.TestCase):
                 )
                 self.assertEqual(
                     listed_prompts["procurement_request"].description,
-                    "Return the procure-to-destination procedure for one paper or a sequential batch.",
+                    "Return the procure-to-destination procedure for one paper, bytes-only, or local import.",
+                )
+                self.assertEqual(
+                    listed_prompts["batch_procurement"].description,
+                    "Return the consolidated sequential batch procurement and exception-disposition procedure.",
                 )
                 for prompt in prompts.prompts:
                     self.assertEqual(prompt.arguments, [])
@@ -311,13 +341,22 @@ class TestProcurementMcpRegistration(unittest.TestCase):
                     .joinpath("prompts/procurement-request.md")
                     .read_text(encoding="utf-8")
                 )
+                batch_body = (
+                    files("procurement_mcp")
+                    .joinpath("prompts/batch-procurement.md")
+                    .read_text(encoding="utf-8")
+                )
                 rendered_discovery = await client.get_prompt("discovery_procedure")
                 rendered_procure = await client.get_prompt("procurement_request")
+                rendered_batch = await client.get_prompt("batch_procurement")
                 self.assertEqual(
                     rendered_discovery.messages[0].content.text, discovery_body
                 )
                 self.assertEqual(
                     rendered_procure.messages[0].content.text, procure_body
+                )
+                self.assertEqual(
+                    rendered_batch.messages[0].content.text, batch_body
                 )
 
             self.assertEqual(application.close_calls, 0)

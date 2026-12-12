@@ -19,8 +19,10 @@ Restore the pinned repository environment and generate the local registration:
 
 The generated registration invokes `./packages/uv/uv.exe` with a project-local root and
 `--locked --no-sync --no-dev --offline`; activation and ambient Python or uv discovery are not
-required. The installed MCP script name is `scientiae-procurement`; for unattended multi-paper batches
-without host MCP RPC deadlines, use `scientiae-procure-batch` (`python -m procurement.cli`). Discovery uses `discover_search`,
+required. The installed MCP script name is `scientiae-procurement` (exposed as `procurement_tools`
+by the `.agents/plugins/procurement` plugin). Multi-paper sequential batches run natively over MCP
+through `start_batch_procure`, `get_batch_procure_status`, and `cancel_batch_procure` (and from the
+terminal via `scientiae-procure-batch` / `python -m procurement.cli`). Discovery uses `discover_search`,
 `discover_related`, `resolve_reference`, and `get_work`. `list_procurement_providers` exposes the distinct
 artifact and metadata roles. `prepare_source_deposit_metadata` returns a validated, self-contained metadata
 bundle with the exact HTTP-decoded entity payload consumed by its provider normalizer, a digest, and
@@ -63,6 +65,13 @@ Absence at the provider is `unavailable` and does not fail a source-ready procur
 destination and a source artifact (default forms are source, PDF, and HTML). Independent acquire, import,
 and materialize tools remain for bytes-only work and retries. `acquire_artifact` still defaults to source
 only.
+
+`start_batch_procure`, `get_batch_procure_status`, and `cancel_batch_procure` run multi-paper
+sequential batches in the background on one active lane against the shared `rate-clock.json`,
+skipping already-materialized leaves, resolving unversioned arXiv IDs, halting on HTTP 429, and
+rebuilding first-order `inventory.jsonl` when any leaf deposits. Long-polling
+`get_batch_procure_status` with bounded `wait_seconds` (default 20s, max 60s) keeps every RPC well
+under client timeout deadlines.
 
 `inspect_article_catalog` reports the current direct-child source-ready population and whether
 `inventory.jsonl` is present, without writing. `rebuild_article_inventory` rebuilds `inventory.jsonl`

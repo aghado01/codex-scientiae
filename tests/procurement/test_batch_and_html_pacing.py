@@ -15,6 +15,8 @@ import httpx
 
 from jsonl_engine.publication import PinnedPublicationRoot
 from procurement.cli import _load_identifiers, _parse_artifacts, run_batch
+from procurement.domain.batch import BatchProcureRequest
+from procurement.operations.batch import BatchProcureManager
 from procurement.configuration.loader import load_settings
 from procurement.domain.acquisition.planning import ArtifactAcquisitionRequest
 from procurement.domain.acquisition.receipts import (
@@ -252,3 +254,125 @@ class TestBatchCli(unittest.TestCase):
         self.assertTrue(summary["inventory_rebuilt"])
         self.assertEqual(catalogs.rebuilt, [("supellex-private/test", True)])
         self.assertNotIn("2401.00005v1", procure.calls)
+
+
+class _GatedProcure(_FakeProcure):
+    def __init__(
+        self,
+        behaviors: dict[str, str],
+        *,
+        entered: asyncio.Event,
+        release: asyncio.Event,
+    ) -> None:
+        super().__init__(behaviors)
+        self._entered = entered
+        self._release = release
+
+    async def procure(self, request):
+        self._entered.set()
+        await self._release.wait()
+        return await super().procure(request)
+
+
+class TestBatchProcureManager(unittest.TestCase):
+    def test_start_long_poll_and_rate_limit_halt(self) -> None:
+        catalogs = _FakeCatalogs(existing=("2401.00001v1",))
+        discovery = _FakeDiscovery({"2401.00002": "2401.00002v3"})
+        procure = _FakeProcure(
+            {
+                "2401.00002v3": "ok",
+                "2401.00003v1": "429",
+                "2401.00004v1": "ok",
+            }
+        )
+        app = SimpleNamespace(catalogs=catalogs, discovery=discovery, procure=procure)
+
+        async def exercise() -> None:
+            manager = BatchProcureManager(app)  # type: ignore[arg-type]
+            try:
+                started = await manager.start(
+                    BatchProcureRequest(
+                        catalog="supellex-private/test",
+                        identifiers=("2401.00001v1", "2401.00002", "2401.00003v1", "2401.00004v1"),
+                    )
+                )
+                final = await manager.status(started.batch_id, wait_seconds=5.0)
+                self.assertEqual(final.state, "halted_by_rate_limit")
+                self.assertTrue(final.halted_by_rate_limit)
+                self.assertEqual(final.deposited, 1)
+                self.assertEqual(final.skipped, 1)
+                self.assertEqual(final.failed, 1)
+                self.assertEqual(final.remaining, ("2401.00003v1", "2401.00004v1"))
+                self.assertTrue(final.inventory_rebuilt)
+                self.assertEqual([item.status for item in final.items], ["skipped", "deposited", "rate_limited"])
+                self.assertNotIn("2401.00004v1", procure.calls)
+            finally:
+                await manager.close()
+
+        asyncio.run(exercise())
+
+    def test_single_active_batch_guard_and_cooperative_cancel(self) -> None:
+        async def exercise() -> None:
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            catalogs = _FakeCatalogs()
+            discovery = _FakeDiscovery({})
+            procure = _GatedProcure(
+                {"2401.00001v1": "ok", "2401.00002v1": "ok"},
+                entered=entered,
+                release=release,
+            )
+            app = SimpleNamespace(catalogs=catalogs, discovery=discovery, procure=procure)
+            manager = BatchProcureManager(app)  # type: ignore[arg-type]
+            try:
+                first = await manager.start(
+                    BatchProcureRequest(
+                        catalog="supellex-private/test",
+                        identifiers=("2401.00001v1", "2401.00002v1"),
+                    )
+                )
+                await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+                with self.assertRaises(ProcureError) as conflict:
+                    await manager.start(
+                        BatchProcureRequest(
+                            catalog="supellex-private/test",
+                            identifiers=("2401.00003v1",),
+                        )
+                    )
+                self.assertIn(first.batch_id, str(conflict.exception))
+
+                cancelling = await manager.cancel(first.batch_id, wait_seconds=0.02)
+                self.assertTrue(cancelling.cancelled)
+
+                release.set()
+                settled = await manager.status(first.batch_id, wait_seconds=5.0)
+                self.assertEqual(settled.state, "cancelled")
+                self.assertEqual(settled.deposited, 1)
+                self.assertEqual(settled.remaining, ("2401.00002v1",))
+                self.assertTrue(settled.inventory_rebuilt)
+                self.assertEqual(procure.calls, ["2401.00001v1"])
+
+                # After completion/cancellation, a new batch can start cleanly.
+                second = await manager.start(
+                    BatchProcureRequest(
+                        catalog="supellex-private/test",
+                        identifiers=("2401.00002v1",),
+                    )
+                )
+                done = await manager.status(second.batch_id, wait_seconds=5.0)
+                self.assertEqual(done.state, "completed")
+                self.assertEqual(done.deposited, 1)
+            finally:
+                release.set()
+                await manager.close()
+
+            with self.assertRaises(ProcureError):
+                await manager.start(
+                    BatchProcureRequest(
+                        catalog="supellex-private/test",
+                        identifiers=("2401.00009v1",),
+                    )
+                )
+
+        asyncio.run(exercise())

@@ -8,11 +8,11 @@ The package is divided by responsibility:
 
 ```text
 application.py       owned runtime dependencies and lifecycle
-cli.py               sequential batch procurement CLI (`scientiae-procure-batch`)
+cli.py               sequential batch procurement CLI wrapper (`scientiae-procure-batch`)
 composition.py       configuration-to-application assembly
 configuration/       validated configuration models and data loading
-domain/              immutable work, discovery, provider, metadata, deposit, and operation contracts
-operations/          discovery, metadata, acquisition, materialization, and catalog use cases
+domain/              immutable work, discovery, provider, metadata, deposit, batch, and operation contracts
+operations/          discovery, metadata, acquisition, materialization, batch, and catalog use cases
 providers/           provider declarations and adapters
 runtime/             async boundary and concurrency helpers
 source/              source contracts, extraction, tree identity, LaTeX inspection, and findings
@@ -109,9 +109,9 @@ published by the validated LaTeX-source profile. Default materialize refuses a l
 `rebuild=true` replaces that sentinel from current acquisition evidence and preserves `initialized_utc`.
 HTML, when receipted, lands as `{slug}-html/` with entrypoint `{slug}.html` and is recorded in `article.json`
 alongside gzip source and optional PDF forms (`rebuild=true` updates a sentinel after a form-set change).
-MCP background jobs remain deferred until the synchronous operations have a separate lifecycle contract;
-for unattended multi-paper batches without MCP RPC deadlines, run `python -m procurement.cli`
-(`scientiae-procure-batch`).
+Sequential multi-paper batches share one core runner (`operations/batch.py`) used both by the
+in-process MCP background job manager (`BatchProcureManager`, enforcing a single active batch lane)
+and by the terminal CLI wrapper `python -m procurement.cli` (`scientiae-procure-batch`).
 
 `LocalImportService` is the parallel custody route for files already downloaded by a human or another tool.
 Clients name a configured inbox, a portable direct-child leaf, and a deposit slug; they cannot submit a host

@@ -472,6 +472,9 @@ class TestProcurementMcp(unittest.TestCase):
                             "import_local_artifact",
                             "materialize_source_deposit",
                             "procure_source",
+                            "start_batch_procure",
+                            "get_batch_procure_status",
+                            "cancel_batch_procure",
                             "list_article_catalogs",
                             "inspect_article_catalog",
                             "rebuild_article_inventory",
@@ -1015,3 +1018,123 @@ class TestProcurementMcp(unittest.TestCase):
                 asyncio.run(exercise(roots))
             finally:
                 roots.close()
+
+    def test_batch_procure_mcp_tools_lifecycle_and_cancellation(self) -> None:
+        async def exercise() -> None:
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            class _BatchCatalogs:
+                def __init__(self) -> None:
+                    self.rebuilt: list[tuple[str, bool]] = []
+
+                def inspect(self, catalog: str):
+                    return SimpleNamespace(
+                        name=catalog,
+                        article_count=1,
+                        slugs=("2401.00001v1",),
+                        has_inventory=False,
+                    )
+
+                def rebuild(self, catalog: str, *, force: bool = False):
+                    self.rebuilt.append((catalog, force))
+                    return SimpleNamespace(article_count=2, slugs=("2401.00001v1", "2401.00002v1"))
+
+            class _BatchProcure:
+                def __init__(self, *, gated: bool = False) -> None:
+                    self.calls: list[str] = []
+                    self._gated = gated
+
+                async def procure(self, request):
+                    self.calls.append(request.identifier)
+                    if self._gated:
+                        entered.set()
+                        await release.wait()
+                    return SimpleNamespace(
+                        acquisition=SimpleNamespace(
+                            manifest=SimpleNamespace(
+                                slug=request.identifier,
+                                forms=(SimpleNamespace(kind="source"),),
+                            ),
+                            outcomes=(
+                                SimpleNamespace(
+                                    kind="source",
+                                    status="acquired",
+                                    error=None,
+                                ),
+                            ),
+                        )
+                    )
+
+            catalogs = _BatchCatalogs()
+            procure = _BatchProcure(gated=True)
+            app = SimpleNamespace(
+                catalogs=catalogs,
+                discovery=SimpleNamespace(),
+                procure=procure,
+                close=lambda: None,
+            )
+
+            async with Client(create_server(app)) as client:  # type: ignore[arg-type]
+                unknown = await client.call_tool(
+                    "get_batch_procure_status",
+                    {"batch_id": "nonexistent", "wait_seconds": 0},
+                )
+                self.assertTrue(unknown.is_error)
+
+                started = await client.call_tool(
+                    "start_batch_procure",
+                    {
+                        "catalog": "inventory",
+                        "identifiers": ["2401.00001v1", "2401.00002v1", "2401.00003v1"],
+                    },
+                )
+                self.assertFalse(started.is_error)
+                assert started.structured_content is not None
+                batch_id = started.structured_content["batch_id"]
+                await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+                conflict = await client.call_tool(
+                    "start_batch_procure",
+                    {
+                        "catalog": "inventory",
+                        "identifiers": ["2401.00004v1"],
+                    },
+                )
+                self.assertTrue(conflict.is_error)
+
+                cancel_task = asyncio.create_task(
+                    client.call_tool("cancel_batch_procure", {"batch_id": batch_id})
+                )
+                await asyncio.sleep(0.05)
+                release.set()
+                cancelled = await cancel_task
+                self.assertFalse(cancelled.is_error)
+                assert cancelled.structured_content is not None
+                self.assertEqual(cancelled.structured_content["state"], "cancelled")
+                self.assertEqual(cancelled.structured_content["skipped"], 1)
+                self.assertEqual(cancelled.structured_content["deposited"], 1)
+                self.assertEqual(cancelled.structured_content["remaining"], ["2401.00003v1"])
+                self.assertTrue(cancelled.structured_content["inventory_rebuilt"])
+
+                procure._gated = False
+                second = await client.call_tool(
+                    "start_batch_procure",
+                    {
+                        "catalog": "inventory",
+                        "identifiers": ["2401.00003v1"],
+                    },
+                )
+                self.assertFalse(second.is_error)
+                assert second.structured_content is not None
+                second_id = second.structured_content["batch_id"]
+                completed = await client.call_tool(
+                    "get_batch_procure_status",
+                    {"batch_id": second_id, "wait_seconds": 5},
+                )
+                self.assertFalse(completed.is_error)
+                assert completed.structured_content is not None
+                self.assertEqual(completed.structured_content["state"], "completed")
+                self.assertEqual(completed.structured_content["deposited"], 1)
+
+        asyncio.run(exercise())
