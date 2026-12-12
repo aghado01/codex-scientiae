@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .batch_queue import Outcome
@@ -14,8 +14,8 @@ from .plan import Job, JobContext
 def process_job(
     job_id: str, command: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout_seconds: float,
     capture: Capture | None = None, grace_seconds: float = 5.0, reap_seconds: float = 30.0,
-    estimated_cost: float = 1.0, locks: tuple[str, ...] = (), exclusive: bool = False,
-    metadata: Mapping[str, object] | None = None,
+    estimated_cost: float = 1.0, writes: Iterable[Path] = (), locks: tuple[str, ...] = (),
+    exclusive: bool = False, metadata: Mapping[str, object] | None = None,
 ) -> Job:
     """Plan a child under a deadline. Its ``Execution`` is the job's value, and a nonzero exit is ``failed``."""
 
@@ -33,6 +33,9 @@ def process_job(
             return Outcome("failed", execution, f"exited with code {execution.returncode}")
         return Outcome("succeeded", execution)
 
-    writes = () if capture is None else tuple(path for path in (capture.stdout, capture.stderr) if path is not None)
-    return Job(job_id, work, estimated_cost=estimated_cost, writes=writes, locks=locks, exclusive=exclusive,
-               metadata=metadata or {})
+    capture_writes = () if capture is None else tuple(
+        path for path in (capture.stdout, capture.stderr) if path is not None
+    )
+    declared_writes = tuple(dict.fromkeys((*writes, *capture_writes)))
+    return Job(job_id, work, estimated_cost=estimated_cost, writes=declared_writes, locks=locks,
+               exclusive=exclusive, metadata=metadata or {})

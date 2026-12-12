@@ -7,13 +7,14 @@ cancels them. Interrupting the caller cancels running jobs, drains them, and re-
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .plan import JobContext, Plan
+from .plan import Job, JobContext, Plan
 
 _WAIT_SECONDS = 0.1
 _NOT_STARTED = "not_started"
@@ -70,24 +71,37 @@ class BatchResult:
 
 def run_plan(
     plan: Plan, *, workers: int, on_result: Callable[[JobResult], Stop | None] | None = None,
+    on_start: Callable[[Job, int], None] | None = None,
     cancel: threading.Event | None = None, cleanup_seconds: float = 120.0,
+    deadline_seconds: float | None = None,
 ) -> BatchResult:
     """Run a plan's jobs on up to ``workers`` threads and return once they have all ended."""
     if plan.jobs and workers < 1:
         raise ValueError("a plan with jobs needs at least one worker")
-    return _Batch(plan, max(1, workers), on_result, cancel or threading.Event(), cleanup_seconds).run()
+    if deadline_seconds is not None and (
+        isinstance(deadline_seconds, bool) or not math.isfinite(deadline_seconds) or deadline_seconds <= 0
+    ):
+        raise ValueError("deadline_seconds must be positive and finite")
+    return _Batch(
+        plan, max(1, workers), on_result, on_start, cancel or threading.Event(),
+        cleanup_seconds, deadline_seconds,
+    ).run()
 
 
 class _Batch:
     def __init__(
         self, plan: Plan, workers: int, on_result: Callable[[JobResult], Stop | None] | None,
-        cancel: threading.Event, cleanup_seconds: float,
+        on_start: Callable[[Job, int], None] | None, cancel: threading.Event,
+        cleanup_seconds: float, deadline_seconds: float | None,
     ) -> None:
         self.plan = plan
         self.workers = workers
         self.on_result = on_result
+        self.on_start = on_start
         self.cancel = cancel
         self.cleanup_seconds = cleanup_seconds
+        self.deadline_seconds = deadline_seconds
+        self.deadline: float | None = None
         self.condition = threading.Condition()
         self.pending = list(plan.dispatch_order)
         self.results: dict[int, JobResult] = {}
@@ -99,6 +113,7 @@ class _Batch:
 
     def run(self) -> BatchResult:
         started = time.monotonic()
+        self.deadline = None if self.deadline_seconds is None else started + self.deadline_seconds
         threads = [threading.Thread(target=self._worker, name=f"batch-worker-{number}", daemon=True)
                    for number in range(min(self.workers, len(self.pending)))]
         try:
@@ -106,6 +121,8 @@ class _Batch:
                 thread.start()
             for thread in threads:
                 while thread.is_alive():
+                    if self.deadline is not None and time.monotonic() >= self.deadline:
+                        self._halt("batch_deadline")
                     thread.join(_WAIT_SECONDS)
         except BaseException as error:
             self._halt("interrupted")
@@ -139,6 +156,17 @@ class _Batch:
                     return
                 dispatch_index = self.dispatched
                 self.dispatched += 1
+                if self.on_start is not None and self.fatal is None:
+                    try:
+                        self.on_start(self.plan.jobs[index], dispatch_index)
+                    except BaseException as fatal:
+                        self.active.discard(index)
+                        self.held_locks.difference_update(self.plan.jobs[index].locks)
+                        self.fatal = fatal
+                        self.stop_reason = self.stop_reason or "interrupted"
+                        self.cancel.set()
+                        self.condition.notify_all()
+                        return
             result = self._execute(index, dispatch_index)
             with self.condition:
                 self._finish(index, result)
@@ -147,6 +175,10 @@ class _Batch:
     def _wait_for_job(self) -> int | None:
         """Return the next job to run, waiting while the running ones hold what it needs."""
         while self.pending and self.stop_reason is None and not self.cancel.is_set():
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                self.stop_reason = self.stop_reason or "batch_deadline"
+                self.cancel.set()
+                return None
             for index in self.pending:
                 job = self.plan.jobs[index]
                 if job.exclusive and self.active:

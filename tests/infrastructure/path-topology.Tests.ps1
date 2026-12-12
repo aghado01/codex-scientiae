@@ -153,59 +153,19 @@ BeforeAll {
 
     function Get-JsonlClientTopologyFailures {
         $failures = [System.Collections.Generic.List[string]]::new()
-        $clientRoot = Join-Path $script:RepoRoot 'src/jsonl_engine-client'
-        $expectedManifest = Join-Path $clientRoot 'jsonl_engine-client.psd1'
-        $expectedModule = Join-Path $clientRoot 'jsonl_engine-client.psm1'
-        foreach ($required in @($expectedManifest, $expectedModule)) {
-            if (-not [System.IO.File]::Exists($required)) {
-                $failures.Add("required JSONL engine client file missing: '$required'")
+        foreach ($retiredDir in @('src/logistics', 'src/jsonl_engine-client')) {
+            if ([System.IO.Directory]::Exists((Join-Path $script:RepoRoot $retiredDir))) {
+                $failures.Add("retired PowerShell JSONL client directory returned: '$retiredDir'")
             }
-        }
-
-        $manifests = @(Get-ChildItem -LiteralPath $clientRoot -Recurse -Filter *.psd1 -File)
-        if ($manifests.Count -ne 1 -or $manifests[0].FullName -ne $expectedManifest) {
-            $failures.Add('JSONL engine client must have one canonical manifest')
-        }
-        $modules = @(Get-ChildItem -LiteralPath $clientRoot -Recurse -Filter *.psm1 -File)
-        if ($modules.Count -ne 1 -or $modules[0].FullName -ne $expectedModule) {
-            $failures.Add('JSONL engine client must have one canonical root module')
-        }
-
-        if ([System.IO.Directory]::Exists((Join-Path $script:RepoRoot 'src/logistics'))) {
-            $failures.Add('retired src/logistics directory returned')
         }
         foreach ($retiredRel in @(
                 ('src/logistics/engine-' + 'call.ps1'),
-                ('src/infrastructure/engine-' + 'call.ps1')
+                ('src/infrastructure/engine-' + 'call.ps1'),
+                'src/jsonl_engine/jso-shell.ps1'
             )) {
             if ([System.IO.File]::Exists((Join-Path $script:RepoRoot $retiredRel))) {
-                $failures.Add('retired JSONL process boundary returned')
+                $failures.Add("retired JSONL process boundary returned: '$retiredRel'")
             }
-        }
-        $facade = Join-Path $script:RepoRoot 'src/jsonl_engine/jso-shell.ps1'
-        if (-not [System.IO.File]::Exists($facade)) {
-            $failures.Add('temporary jso-shell compatibility importer is missing')
-        }
-        else {
-            $facadeText = [System.IO.File]::ReadAllText($facade)
-            if ($facadeText -notmatch 'Import-Module' -or
-                $facadeText -match 'ProcessStartInfo|function\s+(?:Invoke|Get|Find|Test|New|Read)-Jsonl') {
-                $failures.Add('jso-shell compatibility path must import, not reimplement, the client')
-            }
-        }
-
-        $processOwners = [System.Collections.Generic.List[string]]::new()
-        foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $script:RepoRoot 'src') `
-                    -Recurse -File | Where-Object { $_.Extension -in @('.ps1', '.psm1') })) {
-            $text = [System.IO.File]::ReadAllText($file.FullName)
-            if ($text -match 'ProcessStartInfo' -and $text -match "jsonl_engine") {
-                $processOwners.Add(
-                    ([System.IO.Path]::GetRelativePath($script:RepoRoot, $file.FullName) -replace '\\', '/'))
-            }
-        }
-        $expectedOwner = 'src/jsonl_engine-client/private/process.ps1'
-        if ((@($processOwners | Sort-Object) -join "`n") -cne $expectedOwner) {
-            $failures.Add("JSONL engine PowerShell process ownership drifted: $($processOwners -join ', ')")
         }
         return $failures.ToArray()
     }

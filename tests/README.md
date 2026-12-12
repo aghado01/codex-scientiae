@@ -50,7 +50,6 @@ pwsh -NoProfile -File tests/run.ps1 -Path tests/infrastructure
 | `tests/catalog/` | `suites.jsonl` test catalog for `scripts/test.py`. |
 | `tests/core/` | `core.batch_engine`, `core.test_harness`, and `CodexScientiaeHost` tests. |
 | `tests/jsonl_engine/` | Python `jsonl_engine` unit, concurrency, and golden tests. |
-| `tests/jsonl_engine-client/` | PowerShell client wrapper and shell surface tests. |
 | `tests/procurement/` | Procurement domain, provider, storage, and source extraction tests. |
 | `tests/mcp-servers/` | `procurement_mcp` and `reader-mcp` tests. |
 | `tests/pdf_extractor/` | PDF inline image extraction tests. |

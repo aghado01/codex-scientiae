@@ -562,3 +562,64 @@ def test_children_that_overlap_are_marked_so_process_wide_totals_are_not_split()
     assert isinstance(alone, _ChildSlot) and alone.overlapped is False
     _leave_child(alone)
     assert _resource_usage(None, 0, None) is None
+
+
+def test_process_job_declares_extra_writes_and_plan_rejects_collisions(tmp_path):
+    shared_dir = tmp_path / "shared"
+    first = process_job(
+        "first", _fake("exit", "0"), cwd=tmp_path, env=os.environ,
+        timeout_seconds=10.0, writes=(shared_dir,),
+    )
+    second = process_job(
+        "second", _fake("exit", "0"), cwd=tmp_path, env=os.environ,
+        timeout_seconds=10.0, writes=(shared_dir / "nested.txt",),
+    )
+    with pytest.raises(PlanError, match="writes"):
+        build_plan([first, second])
+
+
+def test_run_plan_enforces_batch_deadline_and_cancels_running_and_pending():
+    started = threading.Event()
+    saw_cancel = threading.Event()
+
+    def slow(context):
+        started.set()
+        if context.cancel.wait(timeout=5.0):
+            saw_cancel.set()
+            raise Cancelled("batch deadline")
+        return "finished"
+
+    plan = build_plan([_job("slow", slow), _job("queued", slow)])
+    batch = run_plan(plan, workers=1, deadline_seconds=0.25)
+    assert started.is_set()
+    assert saw_cancel.is_set()
+    assert batch.stop_reason == "batch_deadline"
+    assert batch.cleanup == "confirmed"
+    assert batch.results[0].state == "cancelled"
+    assert batch.results[1].state == "not_started"
+    assert batch.results[1].error == "batch_deadline"
+
+
+def test_run_plan_validates_deadline_seconds():
+    plan = build_plan([_job("ok")])
+    for invalid in (0, -1.0, float("inf"), float("nan"), True):
+        with pytest.raises(ValueError, match="deadline_seconds"):
+            run_plan(plan, workers=1, deadline_seconds=invalid)
+
+
+def test_run_plan_invokes_on_start_serialized_with_dispatch_index():
+    events: list[tuple[str, str, int]] = []
+    plan = build_plan([_job("light", estimated_cost=1.0), _job("heavy", estimated_cost=10.0)])
+    batch = run_plan(
+        plan,
+        workers=1,
+        on_start=lambda job, idx: events.append(("start", job.id, idx)),
+        on_result=lambda res: events.append(("done", res.id, res.dispatch_index or 0)) or None,
+    )
+    assert batch.summary == {"succeeded": 2}
+    assert events == [
+        ("start", "heavy", 0),
+        ("done", "heavy", 0),
+        ("start", "light", 1),
+        ("done", "light", 1),
+    ]
