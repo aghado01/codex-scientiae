@@ -41,6 +41,7 @@ _INPUT_COMMAND = re.compile(
     r"(?:\s*\{(?P<braced>[^{}]+)\}|"
     r"\s*(?P<bare>[^\s\\{}\[\]\x25][^\s\\{}%]*))"
 )
+_DYNAMIC_INPUT_TARGET = re.compile(r"^\\[A-Za-z]+(?:/|#|$)|#[0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +244,10 @@ def _resolve_inputs(
                 name = literal
                 while name.startswith("./"):
                     name = name[2:]
+                if captured is not None and _DYNAMIC_INPUT_TARGET.search(name):
+                    yield match.group(0)
+                    cursor = match.end()
+                    continue
                 try:
                     requested = _portable_relative(
                         name,

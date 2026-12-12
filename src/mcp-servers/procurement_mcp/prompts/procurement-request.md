@@ -1,6 +1,6 @@
 # Procurement request
 
-Use the `scientiae-procurement` MCP. Do not read `src/procurement` to learn this workflow.
+Use the connected procurement MCP (`cdxsci_procurement` in Antigravity, `scientiae-procurement` in other clients). Do not read `src/procurement` to learn this workflow.
 
 The host slash command `procurement-request` is a trigger that loads this prompt. MCP tools are snake_case (`procure_source`). They are not the same token.
 
@@ -20,7 +20,9 @@ A lone PDF cannot mint `article.json`. Fresh preprints often have no journal DOI
 
 ## Batch (related papers, one destination)
 
-Resolve `catalog` once. For each paper, in list order: identity, then `procure_source`. A versioned id whose leaf already has `article.json` is skipped. Continue after a per-item failure that is not a rate limit. Record destination, slug, status, and error. Do not repair a leaf inside the download loop.
+For multi-paper lists or figure-heavy HTML papers that risk hitting the host MCP 3m RPC timeout, prefer the sequential CLI batch runner: `.\.venv\Scripts\python.exe -B -m procurement.cli --catalog <dest> <id1> <id2> ...` (or `--from-file <path>`, or `scientiae-procure-batch` when synced). It shares `rate-clock.json`, skips already-materialized leaves, emits one JSONL line per item, halts on HTTP 429 (exit `2`, reporting `remaining`), and rebuilds first-order `inventory.jsonl`.
+
+When running a batch over MCP instead: resolve `catalog` once. For each paper, in list order: identity, then `procure_source`. A versioned id whose leaf already has `article.json` is skipped. Continue after a per-item failure that is not a rate limit. Record destination, slug, status, and error. Do not repair a leaf inside the download loop.
 
 Keep the batch sequential. Do not parallelize arXiv-touching tools or subagents.
 
@@ -44,11 +46,11 @@ After the last manual repair that writes or replaces `article.json`, rebuild the
 
 Fastly fronts `arxiv.org` and `export.arxiv.org`. Atom metadata (`/api/query`) and artifacts (`/pdf`, `/src`, `/html` plus same-prefix figures) share one client-IP quota. One `procure_source` already spends several of those requests (source, PDF, HTML landing and figures, then metadata). A 429 on the HTML landing or a figure is still a halt.
 
-The server serializes arXiv HTTP on a jittered ~3s floor, applies a 429 cooldown, and shares that floor across MCP/CLI processes through a file-locked clock at `artifacts/procurement-mcp/rate-clock.json` (`CDXSCI_PROCUREMENT_RATE_CLOCK` overrides). Overlapping tool calls still queue and can trip client timeouts. Parallel subagents do not finish sooner.
+The server serializes arXiv HTTP through a file-locked clock at `artifacts/procurement-mcp/rate-clock.json` (`CDXSCI_PROCUREMENT_RATE_CLOCK` overrides): API, source, PDF, and HTML landing requests use a jittered ~3.6s floor (`3.2s + 0.8s`), while same-prefix HTML figure requisites use a gentler `0.6s + 0.3s` floor on that same `arxiv` key and 429 cooldown. Overlapping tool calls still queue and can trip client timeouts. Parallel subagents do not finish sooner.
 
 One in-flight arXiv-touching call at a time: `procure_source`; `acquire_artifact` or `plan_artifact_acquisition` with provider `arxiv`; `prepare_source_deposit_metadata` with artifact provider `arxiv`; discovery (`get_work`, `discover_search`, `resolve_reference`) with source `arxiv` or `all`.
 
-A 429 opens a cooldown (typically 30–120s). Any further arXiv request during that window resets the timer. Do not probe. On HTTP 429, a provider rate-limit error, or an arXiv transport timeout from a call that already contacted arXiv: halt. Report destination, slug, and error. Do not retry, do not start the next item, do not call discovery while waiting. Resume only when asked, after that cooldown (at least 60s; 120s if anything was sent during the box), then the failed item sequentially.
+A 429 opens a cooldown (typically 30–120s). Any further arXiv request during that window resets the timer. Do not probe. On HTTP 429, a provider rate-limit error, or an arXiv transport timeout from a call that already contacted arXiv: halt. Report destination, slug, and error. Do not retry, do not start the next item, do not call discovery while waiting. Resume only when asked, after that cooldown (at least 60s; 120s if anything was sent during the box), then the failed item sequentially. Note: a host MCP `context deadline exceeded` (3m) on a figure-heavy HTML paper is a client RPC deadline, not necessarily an arXiv 429 — wait for any in-flight server download to settle, inspect what landed on disk, and use `python -m procurement.cli` for large batches or very large HTML trees.
 
 A Semantic Scholar 429 is a different bucket; do not retry-storm it either. Do not immediately re-invoke `procure_source` for the same item — that hits arXiv again.
 

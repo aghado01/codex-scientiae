@@ -33,6 +33,7 @@ dependencies = [
 
 [project.scripts]
 scientiae-procurement = "procurement_mcp.server:main"
+scientiae-procure-batch = "procurement.cli:main"
 
 [tool.hatch.build.targets.wheel]
 only-include = [

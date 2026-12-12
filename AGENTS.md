@@ -26,7 +26,7 @@ This project develops several distinct MCP concepts relating to procurement, doc
 
 ### Procurement and the "Scholar"
 
-An umbrella for identifying, discovering and acquiring source materials for codex-scientiae ingestion that includes functionality for things like fetching source material assets from Arvix, Zenodo, Sci-Hub, DOI based search, semantic scholar queries, among other things.
+An umbrella for identifying, discovering and acquiring source materials for codex-scientiae ingestion that includes functionality for things like fetching source material assets from arXiv, Zenodo, Sci-Hub, DOI based search, semantic scholar queries, among other things.
 
 ### Reader MCP
 

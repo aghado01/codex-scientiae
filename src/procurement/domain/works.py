@@ -7,7 +7,7 @@ from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
-from procurement.domain.base import DomainModel, FrozenStringMap, _unique_strings
+from procurement.domain.base import DomainModel, FrozenStringMap, TemporalValue, _unique_strings
 from procurement.identifiers import (
     arxiv_identity,
     is_doi,
@@ -26,8 +26,8 @@ class SourceReference(DomainModel):
     url: str | None = None
     doi: str | None = None
     arxiv_id: str | None = None
-    published: datetime | date | None = None
-    updated: datetime | date | None = None
+    published: TemporalValue | None = None
+    updated: TemporalValue | None = None
 
     @field_validator("provider", "identifier", mode="before")
     @classmethod
@@ -62,8 +62,8 @@ class WorkRecord(DomainModel):
     abstract: str | None = None
     doi: str | None = None
     arxiv_id: str | None = None
-    published: datetime | date | None = None
-    updated: datetime | date | None = None
+    published: TemporalValue | None = None
+    updated: TemporalValue | None = None
     year: int | None = Field(default=None, ge=0)
     venue: str | None = None
     open_access_url: str | None = None

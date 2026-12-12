@@ -268,6 +268,7 @@ class AcquisitionService:
         *,
         catalogs: ArticleCatalogRoots | None = None,
         provider_policies: Mapping[str, RequestPolicy] | None = None,
+        html_asset_policies: Mapping[str, RequestPolicy] | None = None,
         maximum_expanded_source_bytes: int = 4 * 1024 * 1024 * 1024,
     ) -> None:
         self._catalog = catalog
@@ -276,6 +277,9 @@ class AcquisitionService:
         self._catalogs = catalogs
         self._policies = {
             name.casefold(): policy for name, policy in (provider_policies or {}).items()
+        }
+        self._html_asset_policies = {
+            name.casefold(): policy for name, policy in (html_asset_policies or {}).items()
         }
         self._maximum_expanded_source_bytes = maximum_expanded_source_bytes
 
@@ -523,6 +527,14 @@ class AcquisitionService:
         try:
             await transaction.run(self._prepare_html_partial, item)
             with item.publication_root.pin_child(HTML_PARTIAL_LEAF) as tree:
+                raw_asset_policy = self._html_asset_policies.get(
+                    plan.artifact.provider.casefold()
+                )
+                asset_policy = (
+                    replace(raw_asset_policy, max_decoded_body_bytes=payload.maximum_bytes)
+                    if raw_asset_policy is not None
+                    else None
+                )
                 identity = await retrieve_html_tree(
                     self._http,
                     landing_url=candidate.url,
@@ -533,6 +545,7 @@ class AcquisitionService:
                     provider=plan.artifact.provider,
                     rate_key=plan.artifact.provider,
                     policy=policy,
+                    asset_policy=asset_policy,
                     maximum_tree_bytes=payload.maximum_bytes,
                     minimum_entrypoint_bytes=payload.minimum_bytes,
                     expected_entrypoint_bytes=payload.expected_bytes,

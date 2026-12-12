@@ -12,6 +12,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from procurement.domain.base import (
     DomainModel,
     FrozenStringMap,
+    TemporalValue,
     _require_serialized_properties,
     _unique_strings,
 )
@@ -211,8 +212,8 @@ class ArticleMetadataProjection(DomainModel):
     categories: tuple[str, ...] = ()
     concepts: tuple[str, ...] = ()
     primary_category: str | None = None
-    published: datetime | date | None = None
-    updated: datetime | date | None = None
+    published: TemporalValue | None = None
+    updated: TemporalValue | None = None
 
 
 def project_article_metadata(

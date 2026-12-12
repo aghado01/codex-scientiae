@@ -8,11 +8,13 @@ The package is divided by responsibility:
 
 ```text
 application.py       owned runtime dependencies and lifecycle
+cli.py               sequential batch procurement CLI (`scientiae-procure-batch`)
 composition.py       configuration-to-application assembly
 configuration/       validated configuration models and data loading
 domain/              immutable work, discovery, provider, metadata, deposit, and operation contracts
 operations/          discovery, metadata, acquisition, materialization, and catalog use cases
 providers/           provider declarations and adapters
+runtime/             async boundary and concurrency helpers
 source/              source contracts, extraction, tree identity, LaTeX inspection, and findings
 storage/             acquisition/deposit transactions, catalog roots, and schema-backed persistence
 transport/           HTTP policy and transport primitives
@@ -89,6 +91,9 @@ generation across sentinel reads and publication.
 `HttpClient` uses HTTP/2. arXiv Atom and artifact routes send a rotating desktop browser profile
 (`User-Agent` plus `Sec-Fetch-*`) per request. Provider floors share a file-locked clock at
 `<workspace>/artifacts/procurement-mcp/rate-clock.json` (`CDXSCI_PROCUREMENT_RATE_CLOCK` overrides the path).
+Providers may also declare `html_asset_min_interval_seconds` and `html_asset_jitter_seconds` in
+`configs/defaults.json` so same-prefix HTML figure requisites use a gentler pace on the same shared
+provider rate key and 429 cooldown.
 
 `AcquisitionService` asks an artifact-capable provider for an immutable internal plan, then streams each
 requested form through one shared transaction. Plans never cross the MCP execution boundary. Downloads are
@@ -102,9 +107,11 @@ generation. A valid unreceipted file already at the planned destination leaf is 
 receipt makes no unpacked or source-ready claim; `article.json` remains the canonical sentinel, currently
 published by the validated LaTeX-source profile. Default materialize refuses a later form-set change;
 `rebuild=true` replaces that sentinel from current acquisition evidence and preserves `initialized_utc`.
-HTML is a staged acquisition form reserved for a future source-profile consumer; current materialization
-consumes gzip source and optional PDF forms only.
-Background jobs remain deferred until the synchronous operations have a separate lifecycle contract.
+HTML, when receipted, lands as `{slug}-html/` with entrypoint `{slug}.html` and is recorded in `article.json`
+alongside gzip source and optional PDF forms (`rebuild=true` updates a sentinel after a form-set change).
+MCP background jobs remain deferred until the synchronous operations have a separate lifecycle contract;
+for unattended multi-paper batches without MCP RPC deadlines, run `python -m procurement.cli`
+(`scientiae-procure-batch`).
 
 `LocalImportService` is the parallel custody route for files already downloaded by a human or another tool.
 Clients name a configured inbox, a portable direct-child leaf, and a deposit slug; they cannot submit a host

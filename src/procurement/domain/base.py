@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date, datetime, timezone
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, PlainSerializer
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, PlainSerializer
 
 
 def _unique_strings(values: Any) -> tuple[str, ...]:
@@ -66,6 +67,36 @@ FrozenStringMap = Annotated[
     Mapping[str, str],
     AfterValidator(_freeze_string_map),
     PlainSerializer(lambda value: dict(value), return_type=dict[str, str]),
+]
+
+
+def _normalize_temporal(value: object) -> object:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if len(text) == 10 and text[4] == "-" and text[7] == "-":
+            try:
+                return date.fromisoformat(text)
+            except ValueError:
+                return text
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return text
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    return value
+
+
+TemporalValue = Annotated[
+    date | datetime,
+    BeforeValidator(_normalize_temporal),
 ]
 
 

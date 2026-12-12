@@ -22,6 +22,8 @@
       "secondary_artifact_base_url": "https://export.arxiv.org",
       "min_interval_seconds": 3.2,
       "jitter_seconds": 0.8,
+      "html_asset_min_interval_seconds": 0.6,
+      "html_asset_jitter_seconds": 0.3,
       "timeout_seconds": 30,
       "max_attempts": 4,
       "retry_rate_limits": true

@@ -19,7 +19,8 @@ Restore the pinned repository environment and generate the local registration:
 
 The generated registration invokes `./packages/uv/uv.exe` with a project-local root and
 `--locked --no-sync --no-dev --offline`; activation and ambient Python or uv discovery are not
-required. The installed script name is `scientiae-procurement`. Discovery uses `discover_search`,
+required. The installed MCP script name is `scientiae-procurement`; for unattended multi-paper batches
+without host MCP RPC deadlines, use `scientiae-procure-batch` (`python -m procurement.cli`). Discovery uses `discover_search`,
 `discover_related`, `resolve_reference`, and `get_work`. `list_procurement_providers` exposes the distinct
 artifact and metadata roles. `prepare_source_deposit_metadata` returns a validated, self-contained metadata
 bundle with the exact HTTP-decoded entity payload consumed by its provider normalizer, a digest, and

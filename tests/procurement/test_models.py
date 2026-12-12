@@ -215,3 +215,34 @@ class TestCatalogDestination(unittest.TestCase):
             with self.subTest(destination=destination):
                 with self.assertRaises(ValueError):
                     validate_catalog_destination(destination)
+
+    def test_temporal_fields_preserve_dates_and_normalize_naive_datetimes_to_utc(self) -> None:
+        from datetime import date, datetime, timezone
+
+        record = WorkRecord(
+            title="Temporal",
+            published="2026-07-26",
+            updated="2026-12-01T09:48:08.866793",
+            sources=(
+                SourceReference(
+                    provider="openalex",
+                    identifier="W1",
+                    published=datetime(2026, 7, 26, 0, 0),
+                    updated="2026-12-01",
+                ),
+            ),
+        )
+        self.assertEqual(date(2026, 7, 26), record.published)
+        self.assertEqual(
+            datetime(2026, 12, 1, 9, 48, 8, 866793, tzinfo=timezone.utc),
+            record.updated,
+        )
+        self.assertEqual(
+            datetime(2026, 7, 26, 0, 0, tzinfo=timezone.utc),
+            record.sources[0].published,
+        )
+        self.assertEqual(date(2026, 12, 1), record.sources[0].updated)
+        dumped = record.model_dump(mode="json")
+        self.assertEqual("2026-07-26", dumped["published"])
+        self.assertEqual("2026-12-01T09:48:08.866793Z", dumped["updated"])
+        self.assertEqual("2026-07-26T00:00:00Z", dumped["sources"][0]["published"])

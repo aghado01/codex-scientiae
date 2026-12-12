@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "scientiae-procurement": {
+    "procurement": {
       "command": "../../../packages/uv/uv.exe",
       "args": [
         "run",

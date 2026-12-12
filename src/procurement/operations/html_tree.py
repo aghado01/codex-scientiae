@@ -390,6 +390,7 @@ async def retrieve_html_tree(
     policy: RequestPolicy,
     maximum_tree_bytes: int,
     minimum_entrypoint_bytes: int,
+    asset_policy: RequestPolicy | None = None,
     expected_entrypoint_bytes: int | None = None,
     checksum: ChecksumExpectation | None = None,
 ) -> HtmlTreeIdentity:
@@ -435,6 +436,7 @@ async def retrieve_html_tree(
         raise ArtifactUnavailableError("HTML landing is not an acceptable paper document")
 
     base = html_join_base(landing.url)
+    base_asset_policy = asset_policy if asset_policy is not None else policy
     total = landing.bytes
     seen: set[str] = {urldefrag(landing.url)[0].casefold()}
     for raw in collect_html_requisites(document):
@@ -462,7 +464,7 @@ async def retrieve_html_tree(
             raise AcquisitionError(
                 f"HTML tree exceeds the configured {maximum_tree_bytes}-byte limit"
             )
-        member_policy = replace(policy, max_decoded_body_bytes=remaining)
+        member_policy = replace(base_asset_policy, max_decoded_body_bytes=remaining)
         download = await _download_member(
             http,
             confined,

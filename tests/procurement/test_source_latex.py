@@ -400,6 +400,33 @@ class LatexSourceTests(unittest.TestCase):
         self.assertEqual("subfile", missing.unresolved_inputs[0].command)
         self.assertEqual("missing", missing.unresolved_inputs[0].literal)
 
+    def test_braced_macro_and_parameter_inputs_are_skipped_while_rooted_paths_fail(self) -> None:
+        tree = self.root / "braced-macro-inputs"
+        tree.mkdir()
+        (tree / "main.tex").write_text(
+            "\\documentclass{article}\n"
+            "\\newcommand{\\tikzpath}{./Images/Tikz}\n"
+            "\\newcommand{\\includetikz}[1]{\\input{\\tikzpath/#1.tikz}}\n"
+            "\\input{\\datadir/table}\n"
+            "\\input{figures/#1}\n"
+            "\\begin{document}x\\end{document}\n",
+            encoding="utf-8",
+        )
+        inspection = inspect_latex_source_tree(tree)
+        self.assertEqual("main.tex", inspection.entrypoint)
+        self.assertEqual((), inspection.unresolved_inputs)
+
+        for bad in ("\\\\server\\share", "\\Windows\\System32", "/etc/passwd"):
+            with self.subTest(bad=bad):
+                bad_tree = self.root / f"rooted-{abs(hash(bad))}"
+                bad_tree.mkdir()
+                (bad_tree / "main.tex").write_text(
+                    f"\\documentclass{{article}}\n\\input{{{bad}}}\n\\begin{{document}}x\\end{{document}}\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(LatexSourceError, "is rooted"):
+                    inspect_latex_source_tree(bad_tree)
+
     def test_class_specific_title_author_and_doi_declarations_are_collected(self) -> None:
         cases = (
             (

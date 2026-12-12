@@ -110,6 +110,7 @@ def build_application(
         )
         metadata = MetadataService(provider_catalog, settings.metadata_fallback_sources)
         policies = {}
+        html_asset_policies = {}
         for binding in provider_catalog.bindings(capability=Capability.PLAN_ARTIFACT):
             provider_settings = settings.providers.get(binding.name)
             if provider_settings is not None:
@@ -120,6 +121,25 @@ def build_application(
                     max_attempts=provider_settings.max_attempts,
                     retry_rate_limits=provider_settings.retry_rate_limits,
                 )
+                if (
+                    provider_settings.html_asset_min_interval_seconds is not None
+                    or provider_settings.html_asset_jitter_seconds is not None
+                ):
+                    html_asset_policies[binding.name] = RequestPolicy(
+                        min_interval_seconds=(
+                            provider_settings.html_asset_min_interval_seconds
+                            if provider_settings.html_asset_min_interval_seconds is not None
+                            else provider_settings.min_interval_seconds
+                        ),
+                        jitter_seconds=(
+                            provider_settings.html_asset_jitter_seconds
+                            if provider_settings.html_asset_jitter_seconds is not None
+                            else provider_settings.jitter_seconds
+                        ),
+                        timeout_seconds=provider_settings.timeout_seconds,
+                        max_attempts=provider_settings.max_attempts,
+                        retry_rate_limits=provider_settings.retry_rate_limits,
+                    )
         article_catalog_roots = ArticleCatalogRoots(roots, workspace_root=root)
         catalog_service = ArticleCatalogService(article_catalog_roots)
         acquisition_store = AcquisitionStore(
@@ -132,6 +152,7 @@ def build_application(
             acquisition_store,
             catalogs=article_catalog_roots,
             provider_policies=policies,
+            html_asset_policies=html_asset_policies,
             maximum_expanded_source_bytes=settings.acquisition.limits.expanded_source_bytes,
         )
         local_import_service = LocalImportService(
