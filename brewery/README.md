@@ -10,11 +10,8 @@ helpers. First-party source stays under `src/{tool}`; the recipe only says how t
 Working output goes to `artifacts/`, never beside the source, and every stage of a module's build
 is scoped under that module: `artifacts/{module}/bin/{project}/`, `.../obj/{project}/`, and
 `.../publish/` for pre-release staging. One module's entire working footprint is therefore one
-deletable directory. The bin and obj halves are automatic — `Directory.Build.props` at the
-repository root derives the module from the project's own directory name, so a `.csproj` placed at
-`brewery/{module}/` needs no output-path configuration at all, and every project of one module
-shares one folder. Scripts scope themselves the same way; see `artifacts/README.md` for the rule
-and `brewery/node/restore-node.ps1` for a non-.NET example.
+deletable directory. Recipes scope their working output under `artifacts/{module}/`; see
+`artifacts/README.md` for the rule.
 
 Release payloads — the binaries other parts of the repo consume — are **released** to
 `packages/{module}/`, never delivered from `artifacts/`. The module's `build-*.ps1` owns the

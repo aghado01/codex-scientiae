@@ -16,18 +16,15 @@ Features
 - Schema validation
 - ... and more
 
-### `batch-executor`
+### `core` (`batch_engine` & `test_harness`)
 
-... and client for implementing a generic, configurable Powershell runspace manager and batch execution engine for parallel processing on a local machine.
+Portable, stdlib-only Python batch execution engine and test harness providing parallel process execution, Windows Job Object containment, bounded output capture, affected-suite planning, and compiled test evidence under `artifacts/tests/`.
 
 Features
 
-- Reusable/Configurable Powershell Runspace Manager
-- Process or Runspace-level concurrency
-- Graded dispatch and smart allocation
-- Cancellation and fault tolerance
-- Structured results
-- ... and more
+- Greedy worker-pool queue with LPT cost scheduling, write-collision checking, locks, and exclusive jobs
+- Process-group and Windows Job Object containment with CPU/process accounting
+- Catalog-driven Python test runner (`python scripts/test.py`) with compiled `.zip` evidence and run ledgers
 
 ### `procurement`
 

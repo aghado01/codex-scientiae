@@ -34,15 +34,18 @@ dependencies = [
 [project.scripts]
 scientiae-procurement = "procurement_mcp.server:main"
 scientiae-procure-batch = "procurement.cli:main"
+scientiae-test = "core.testing:cli_main"
 
 [tool.hatch.build.targets.wheel]
 only-include = [
+    "src/core",
     "src/jsonl_engine",
     "src/procurement",
     "src/mcp-servers/procurement_mcp",
 ]
 
 [tool.hatch.build.targets.wheel.sources]
+"src/core" = "core"
 "src/jsonl_engine" = "jsonl_engine"
 "src/procurement" = "procurement"
 "src/mcp-servers/procurement_mcp" = "procurement_mcp"

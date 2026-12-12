@@ -7,9 +7,8 @@
   portable-env integration is degraded, so we import it by explicit path anchored on $env:PORTABLE_ROOT
   (falls back to a normally-installed >=5 if that anchor isn't set). Throws on any test failure, a missing
   path, OR an empty run, so child processes exit non-zero and nested callers can observe the failure.
-  This exact-container entrypoint requires CDXSCI_TEMP under the repository artifacts root. The
-  public caller is tests/batch.ps1, including a one-file selection; this script is the child
-  entrypoint Get-PesterBatchJob invokes. Ambient TEMP is not a substitute.
+  This exact-container entrypoint requires CDXSCI_TEMP under the repository artifacts root.
+  Ambient TEMP is not a substitute.
 #>
 [CmdletBinding()]
 param(

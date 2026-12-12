@@ -27,8 +27,6 @@
   Every function that needs the repository takes -RepositoryRoot and defaults to this repository.
   The artifacts tier must already exist (artifacts/README.md is tracked); nothing here invents it.
   Ambient TEMP/TMP/TMPDIR are never a project scratch source.
-
-  Suite naming for tests/batch.ps1 lives in tests/suite-name.ps1.
 #>
 
 # ---------------------------------------------------------------------------------------------
@@ -204,7 +202,7 @@ function New-ModuleRunDir {
 function New-TestSuiteRunDir {
     <# {artifacts}/tests/{suite}/{stamp}[_NN]/ — test-batch roots, keyed by the suite the batch
        selected. A batch spanning more than one suite is honestly named `mixed` rather than given a
-       suite it does not have. tests/batch.ps1 calls this when the caller omits -RunDirectory. #>
+       suite it does not have. #>
     [CmdletBinding()]
     param(
         [AllowEmptyString()] [string] $Suite = '',

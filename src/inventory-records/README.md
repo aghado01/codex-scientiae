@@ -75,14 +75,13 @@ inputs. New acquisitions emit neither an authoritative root `run.json` nor
 
 ## Verification
 
-Run through `tests/batch.ps1`:
+Run the Pester tests through `tests/run.ps1` with `CDXSCI_TEMP` set under `artifacts/`:
 
 ```powershell
-./tests/batch.ps1 -Framework Pester -PesterPath tests/inventory-records/records.Tests.ps1 -MaxWorkers 1
-./tests/batch.ps1 -Framework Pester -PesterPath tests/batch-adapters/inventory-batch.Tests.ps1 -MaxWorkers 1
+$env:CDXSCI_TEMP = (Resolve-Path artifacts).Path + '\tests\inventory-records'
+New-Item -ItemType Directory -Force $env:CDXSCI_TEMP | Out-Null
+pwsh -NoProfile -File tests/run.ps1 -Path tests/inventory-records/records.Tests.ps1
 ```
 
 `tests/inventory-records/latexai.Tests.ps1` is an optional real-engine integration
-test. Set `LATEXAI_ROOT` to a prepared checkout and supply its normal `PERL_ROOT`.
-It exercises single-condition acquisition and record readers, not G1's complete
-off/on worker experiment or real-paper failure checkpoint.
+test. Set `LATEXAI_ROOT`, `CDXSCI_BATCH_RUNNER`, and its normal `PERL_ROOT` to exercise it.

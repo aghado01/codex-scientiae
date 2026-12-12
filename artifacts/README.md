@@ -14,10 +14,10 @@ makes it impossible to clear one module's output without disturbing the rest.
 The operating-system user temp tree, including `%LOCALAPPDATA%\Temp` on Windows, is not a project
 scratch fallback. Project ephemeral writes are controlled by `CDXSCI_TEMP`, an absolute directory
 below this root. Isolated children may receive `TEMP`/`TMP`/`TMPDIR` projected from `CDXSCI_TEMP`
-so OS temp APIs cannot follow the ambient tree. Test-batch roots are
-`artifacts/tests/{suite}/YYYYMMDD_HHmmss[_NN]`; `tests/batch.ps1` mints them through
-`New-TestSuiteRunDir` and sets `CDXSCI_TEMP`. Adapters consume that absolute address and never
-allocate their own runstamp. `test-runs/` is a retired bucket name, not a write location.
+so OS temp APIs cannot follow the ambient tree. Python test runs write ephemeral workspaces and
+compiled evidence under `artifacts/tests/` via `CodexScientiaeHost`; standalone Pester runs use
+`New-TestSuiteRunDir` to mint `artifacts/tests/{suite}/YYYYMMDD_HHmmss[_NN]` and set `CDXSCI_TEMP`.
+`test-runs/` is a retired bucket name, not a write location.
 
 The first path segment names a **module** or a **process**, never an output kind. Which of the two
 applies follows from what produced the output:
@@ -47,15 +47,6 @@ consumer at a path under `artifacts/`.
 
 ## How it is enforced
 
-For .NET, automatically. `Directory.Build.props` at the repository root sets `BaseOutputPath` and
-`BaseIntermediateOutputPath` to `artifacts\{module}\{bin,obj}\{project}\`, deriving the module from
-the project's own directory name — which under the `brewery/{module}/**` layout is exactly the
-module it belongs to. A new project added under `brewery/` therefore lands in the right place with
-no per-project configuration, and sibling projects of one module (for example `Doccer`,
-`Doccer.Cli` and `Doccer.Tests`) share one module folder. Override with
-`/p:ArtifactsModule=<name>` on the command line if a project's directory is not its module.
-
-Scripts and tools that write here scope themselves; `brewery/*/build-*.ps1` and
-`brewery/node/restore-node.ps1` are the worked examples.
+Scripts, Python test workspaces, and tools that write here scope themselves under `artifacts/{module}/` or `artifacts/tests/`; `tests/conftest.py` enforces that `CDXSCI_TEMP` and pytest `--basetemp` stay under `artifacts/`.
 
 This file is the only tracked content under `artifacts/`.

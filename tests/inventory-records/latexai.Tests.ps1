@@ -1,6 +1,6 @@
 #requires -Version 7.5
-# Optional cross-repository boundary test. The caller supplies a prepared LaTeXAI checkout.
-Describe 'LaTeXAI paper record integration' -Skip:([string]::IsNullOrWhiteSpace($env:LATEXAI_ROOT)) {
+# Optional cross-repository boundary test. Requires LATEXAI_ROOT and CDXSCI_BATCH_RUNNER.
+Describe 'LaTeXAI paper record integration' -Skip:([string]::IsNullOrWhiteSpace($env:LATEXAI_ROOT) -or [string]::IsNullOrWhiteSpace($env:CDXSCI_BATCH_RUNNER)) {
     BeforeAll {
         $script:RepositoryRoot=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
         $script:EngineRoot=(Resolve-Path $env:LATEXAI_ROOT).Path
@@ -31,7 +31,7 @@ Describe 'LaTeXAI paper record integration' -Skip:([string]::IsNullOrWhiteSpace(
         $previous=@{}
         foreach($key in @('CDXSCI_TEMP','CDXSCI_JSON_SCRATCH_ROOT','TEMP','TMP','TMPDIR')){$previous[$key]=[Environment]::GetEnvironmentVariable($key)}
         try {
-            $null=& (Join-Path $script:RepositoryRoot 'src/batch-runner.ps1') -RepositoryRoot $script:RepositoryRoot `
+            $null=& $env:CDXSCI_BATCH_RUNNER -RepositoryRoot $script:RepositoryRoot `
                 -Path $article -RunDirectory $script:BatchRoot -Engine latexai -EngineRoot $script:EngineRoot `
                 -Worker (Join-Path $script:EngineRoot 'scripts/gauntlet-worker.ps1') `
                 -WorkerParameter @{PerlPath=$script:Perl;IncludeStyles=$false;Kpsewhich=$false;TimeoutSeconds=60;LatexmlArgument=@('--capture');ConversionWorkingDirectory='output'} `
@@ -137,7 +137,7 @@ Describe 'LaTeXAI paper record integration' -Skip:([string]::IsNullOrWhiteSpace(
         $previous=@{}
         foreach($key in @('CDXSCI_TEMP','CDXSCI_JSON_SCRATCH_ROOT','TEMP','TMP','TMPDIR')){$previous[$key]=[Environment]::GetEnvironmentVariable($key)}
         try {
-            $null=& (Join-Path $script:RepositoryRoot 'src/batch-runner.ps1') -RepositoryRoot $script:RepositoryRoot `
+            $null=& $env:CDXSCI_BATCH_RUNNER -RepositoryRoot $script:RepositoryRoot `
                 -Path (Join-Path $script:FixtureRoot 'g1-record-fixture') -RunDirectory $root -Engine latexai -EngineRoot $script:EngineRoot `
                 -Worker (Join-Path $script:EngineRoot 'scripts/gauntlet-worker.ps1') `
                 -WorkerParameter @{PerlPath=$script:Perl;IncludeStyles=$false;Kpsewhich=$false;TimeoutSeconds=60;LatexmlArgument=@('--unknown-g1-test-option');ConversionWorkingDirectory='output'} `

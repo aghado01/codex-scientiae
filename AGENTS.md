@@ -8,15 +8,9 @@ This document is intentionally vague in order not to overspecify or otherwise bl
 
 1. With the entire project currently under heavy renovation and flux, it will not be uncommon to find code unexpectedly broken and items missing due to breaking changes and moving things. Just because a test or import fails, or something isn't where you expect it to be, doesn't mean it doesn't exist anymore. More likely, it has been moved without having the appropriate pointers updated. If confused, ask the user for clarification or guidance if you encounter an issue like this.
 
-2. the new batch-executor is now operational
+2. Python tests run through the portable `core.test_harness` + `core.batch_engine` entrypoint (`python scripts/test.py`). See `tests/README.md` for guidance on running suites, adding tests, and running remaining Pester tests via `tests/run.ps1`.
 
-3. See `tests/README.md` for guidance on adding new tests and running test batches via the batch-executor entrypoint.
-
-4. Repository test runs and test scratch belong under `artifacts/tests/{suite}/YYYYMMDD_HHmmss[_NN]`
-   (ISO-ordered date so directory names sort chronologically; `_NN` is a same-second collision
-   sequence, never a label). `New-TestSuiteRunDir` in `src/infrastructure/containment.ps1` is the minting
-   authority and `tests/batch.ps1` calls it — do not format a stamp by hand. Module run output uses
-   the sibling tier `artifacts/{module}/{stamp}/{slug}/` via `New-ModuleRunDir`.
+3. Repository test runs and test scratch belong under `artifacts/tests/` (allocated by `CodexScientiaeHost` for Python tests, or via `New-TestSuiteRunDir` in `src/infrastructure/containment.ps1` for Pester runs). Module run output uses the sibling tier `artifacts/{module}/{stamp}/{slug}/` via `New-ModuleRunDir`.
    The repository `.codex/` tree and the user-global `~/.Codex` tree are Codex CLI client state,
    not a project write boundary.
 

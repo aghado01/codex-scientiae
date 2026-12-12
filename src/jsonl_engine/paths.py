@@ -1,6 +1,6 @@
 """Repository root resolution.
 
-find_repository_root walks up from __file__ for AGENTS.md, .git, or Directory.Build.props, and
+find_repository_root walks up from __file__ for AGENTS.md or .git, and
 raises when none is found. The working directory is not consulted. The nearest sentinel wins, so a
 git worktree carrying its own AGENTS.md resolves to that worktree.
 
@@ -15,7 +15,7 @@ from typing import Optional
 def find_repository_root(start_path: Optional[str] = None) -> str:
     """
     Dynamically resolves the repository root directory by walking up from start_path
-    (defaulting to __file__'s location) until locating sentinel markers (AGENTS.md, .git, Directory.Build.props).
+    (defaulting to __file__'s location) until locating sentinel markers (AGENTS.md, .git).
     Fails fast with RuntimeError if no sentinel marker is found.
     """
     if start_path is None:
@@ -23,7 +23,7 @@ def find_repository_root(start_path: Optional[str] = None) -> str:
         
     current = os.path.abspath(start_path)
     while current:
-        if any(os.path.exists(os.path.join(current, sentinel)) for sentinel in ("AGENTS.md", ".git", "Directory.Build.props")):
+        if any(os.path.exists(os.path.join(current, sentinel)) for sentinel in ("AGENTS.md", ".git")):
             return current
         parent = os.path.dirname(current)
         if parent == current:
@@ -31,7 +31,7 @@ def find_repository_root(start_path: Optional[str] = None) -> str:
         current = parent
         
     raise RuntimeError(
-        f"Could not locate repository root sentinels (AGENTS.md, .git, Directory.Build.props) "
+        f"Could not locate repository root sentinels (AGENTS.md, .git) "
         f"walking up from '{start_path}'"
     )
 

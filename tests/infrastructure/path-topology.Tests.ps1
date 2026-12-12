@@ -95,36 +95,11 @@ BeforeAll {
 
     function Get-BatchTopologyFailures {
         $failures = [System.Collections.Generic.List[string]]::new()
-        $adapterRoot = Join-Path $script:RepoRoot 'src/batch-adapters'
-        $expectedManifest = Join-Path $adapterRoot 'adapters.psd1'
-        $expectedModule = Join-Path $adapterRoot 'adapters.psm1'
 
-        $adapterManifests = @(Get-ChildItem -LiteralPath $adapterRoot -Recurse -Filter *.psd1 -File)
-        if ($adapterManifests.Count -ne 1 -or
-            $adapterManifests[0].FullName -ne $expectedManifest) {
-            $failures.Add('Pester, pytest, and LaTeX planners must share only src/batch-adapters/adapters.psd1')
-        }
-        $adapterModules = @(Get-ChildItem -LiteralPath $adapterRoot -Recurse -Filter *.psm1 -File)
-        if ($adapterModules.Count -ne 1 -or $adapterModules[0].FullName -ne $expectedModule) {
-            $failures.Add('Pester, pytest, and LaTeX planners must share only src/batch-adapters/adapters.psm1')
-        }
-
-        $oldPaths = @(
-            (Join-Path $adapterRoot ('public/Get-' + 'TestBatchJob.ps1'))
-            (Join-Path $adapterRoot ('private/test-' + 'address.ps1'))
-            (Join-Path $adapterRoot ('private/test-' + 'discovery.ps1'))
-            (Join-Path $script:RepoRoot ('tests/batch-adapters/test-' + 'batch.Tests.ps1'))
-        )
-        foreach ($oldPath in $oldPaths) {
-            if ([System.IO.File]::Exists($oldPath)) {
-                $failures.Add("retired generic Pester adapter path returned: '$oldPath'")
+        foreach ($retiredDir in @('src/batch-executor', 'src/batch-adapters')) {
+            if ([System.IO.Directory]::Exists((Join-Path $script:RepoRoot $retiredDir))) {
+                $failures.Add("retired PowerShell batch directory returned: '$retiredDir'")
             }
-        }
-        $adapterSource = @(Get-ChildItem -LiteralPath $adapterRoot -Recurse -File | Where-Object {
-                $_.Extension -in @('.ps1', '.psm1', '.psd1', '.md')
-            } | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n"
-        if ($adapterSource -match 'Get-TestBatchJob|\bTestBatch|\btest-batch|\btest-jobs') {
-            $failures.Add('live adapter source contains a retired generic Pester adapter name')
         }
 
         $testSidecars = @(Get-ChildItem -LiteralPath (Join-Path $script:RepoRoot 'tests') `
@@ -138,8 +113,6 @@ BeforeAll {
         }
 
         $runnerOwners = [System.Collections.Generic.List[string]]::new()
-        $pytestRunnerOwners = [System.Collections.Generic.List[string]]::new()
-        $compositionOwners = [System.Collections.Generic.List[string]]::new()
         $scriptFiles = @(Get-ChildItem -LiteralPath (Join-Path $script:RepoRoot 'src'),
             (Join-Path $script:RepoRoot 'tests') -Recurse -File | Where-Object {
                 $_.Extension -in @('.ps1', '.psm1')
@@ -155,10 +128,6 @@ BeforeAll {
                 $failures.Add("batch topology could not parse '$relative'")
                 continue
             }
-            if ($scriptFile.Name -notlike '*.Tests.ps1' -and
-                $ast.Extent.Text -match 'PytestContainerObservation') {
-                $pytestRunnerOwners.Add($relative)
-            }
             foreach ($command in @($ast.FindAll({
                             param($node)
                             $node -is [System.Management.Automation.Language.CommandAst]
@@ -166,14 +135,6 @@ BeforeAll {
                 $name = $command.GetCommandName()
                 if ($name -in @('New-PesterContainer', 'Invoke-Pester')) {
                     $runnerOwners.Add("$relative::$name")
-                }
-                if ($scriptFile.Name -notlike '*.Tests.ps1' -and $name -in @(
-                        'adapters\Get-PesterBatchJob'
-                        'adapters\Get-PytestBatchJob'
-                        'batch-executor\New-BatchPlan'
-                        'batch-executor\Invoke-BatchPlan'
-                    )) {
-                    $compositionOwners.Add("$relative::$name")
                 }
             }
         }
@@ -185,23 +146,6 @@ BeforeAll {
         )
         if (($actualRunnerOwners -join "`n") -ne ($expectedRunnerOwners -join "`n")) {
             $failures.Add("repository Pester runner ownership drifted: $($actualRunnerOwners -join ', ')")
-        }
-        $actualPytestRunnerOwners = @($pytestRunnerOwners | Sort-Object)
-        if (($actualPytestRunnerOwners -join "`n") -ne 'tests/pytest.ps1') {
-            $failures.Add(
-                "repository pytest runner ownership drifted: $($actualPytestRunnerOwners -join ', ')")
-        }
-        $actualCompositionOwners = @($compositionOwners | Sort-Object)
-        $expectedCompositionOwners = @(
-            'tests/parallel.ps1::adapters\Get-PesterBatchJob'
-            'tests/parallel.ps1::adapters\Get-PytestBatchJob'
-            'tests/parallel.ps1::batch-executor\Invoke-BatchPlan'
-            'tests/parallel.ps1::batch-executor\New-BatchPlan'
-        )
-        if (($actualCompositionOwners -join "`n") -ne
-            ($expectedCompositionOwners -join "`n")) {
-            $failures.Add(
-                "repository batch composition ownership drifted: $($actualCompositionOwners -join ', ')")
         }
 
         return $failures.ToArray()
