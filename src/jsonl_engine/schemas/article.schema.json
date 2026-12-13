@@ -53,6 +53,12 @@
         "null"
       ]
     },
+    "journal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "identifiers": {
       "type": "object",
       "required": [
@@ -117,7 +123,6 @@
       "type": "object",
       "required": [
         "provider_metadata",
-        "latex_source",
         "package_control_files"
       ],
       "properties": {
@@ -125,11 +130,19 @@
           "type": "array",
           "items": {
             "allOf": [
-              {"$ref": "#/$defs/fileRecord"},
+              {
+                "$ref": "#/$defs/fileRecord"
+              },
               {
                 "if": {
-                  "properties": {"role": {"const": "api-metadata-bundle"}},
-                  "required": ["role"]
+                  "properties": {
+                    "role": {
+                      "const": "api-metadata-bundle"
+                    }
+                  },
+                  "required": [
+                    "role"
+                  ]
                 },
                 "then": {
                   "required": [
@@ -144,16 +157,25 @@
                     "response_sha256"
                   ],
                   "properties": {
-                    "provider": {"type": "string", "minLength": 1},
+                    "provider": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "provider_roles": {
                       "type": "array",
-                      "items": {"$ref": "#/$defs/providerRole"},
+                      "items": {
+                        "$ref": "#/$defs/providerRole"
+                      },
                       "uniqueItems": true
                     },
                     "artifact_provider_roles": {
                       "type": "array",
-                      "contains": {"const": "artifact-access"},
-                      "items": {"$ref": "#/$defs/providerRole"},
+                      "contains": {
+                        "const": "artifact-access"
+                      },
+                      "items": {
+                        "$ref": "#/$defs/providerRole"
+                      },
                       "uniqueItems": true
                     },
                     "route": {
@@ -163,11 +185,25 @@
                         "identifier-aggregator"
                       ]
                     },
-                    "fetched_at": {"type": "string", "format": "date-time"},
-                    "artifact_provider": {"type": "string", "minLength": 1},
-                    "response_url": {"type": "string", "minLength": 1},
-                    "response_format": {"type": "string", "minLength": 1},
-                    "response_sha256": {"$ref": "#/$defs/sha256"}
+                    "fetched_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "artifact_provider": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "response_url": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "response_format": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "response_sha256": {
+                      "$ref": "#/$defs/sha256"
+                    }
                   }
                 }
               }
@@ -193,35 +229,62 @@
             },
             "artifact": {
               "type": "object",
-              "required": ["provider", "identifier", "provider_roles"],
+              "required": [
+                "provider",
+                "identifier",
+                "provider_roles"
+              ],
               "properties": {
-                "provider": {"type": "string", "minLength": 1},
-                "identifier": {"type": "string", "minLength": 1},
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "identifier": {
+                  "type": "string",
+                  "minLength": 1
+                },
                 "provider_roles": {
                   "type": "array",
-                  "contains": {"const": "artifact-access"},
-                  "items": {"$ref": "#/$defs/providerRole"},
+                  "contains": {
+                    "const": "artifact-access"
+                  },
+                  "items": {
+                    "$ref": "#/$defs/providerRole"
+                  },
                   "uniqueItems": true
                 }
               },
               "additionalProperties": false
             },
-            "selected_provider": {"type": "string", "minLength": 1},
+            "selected_provider": {
+              "type": "string",
+              "minLength": 1
+            },
             "selected_provider_roles": {
               "type": "array",
-              "items": {"$ref": "#/$defs/providerRole"},
+              "items": {
+                "$ref": "#/$defs/providerRole"
+              },
               "uniqueItems": true
             },
             "identity_anchor": {
               "type": "object",
-              "required": ["kind", "value", "supplied_by"],
+              "required": [
+                "kind",
+                "value",
+                "supplied_by"
+              ],
               "properties": {
-                "kind": {"const": "doi"},
+                "kind": {
+                  "const": "doi"
+                },
                 "value": {
                   "type": "string",
                   "pattern": "^10\\.\\d{4,9}/[^\\s<>\\\"']+$"
                 },
-                "supplied_by": {"const": "caller"}
+                "supplied_by": {
+                  "const": "caller"
+                }
               },
               "additionalProperties": false
             },
@@ -231,17 +294,54 @@
               "uniqueItems": true,
               "items": {
                 "type": "object",
-                "required": ["provider", "status", "error"],
+                "required": [
+                  "provider",
+                  "status",
+                  "error"
+                ],
                 "properties": {
-                  "provider": {"type": "string", "minLength": 1},
-                  "status": {"enum": ["ok", "error", "not-supported"]},
-                  "error": {"type": ["string", "null"]}
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "status": {
+                    "enum": [
+                      "ok",
+                      "error",
+                      "not-supported"
+                    ]
+                  },
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
                 },
                 "allOf": [
                   {
-                    "if": {"properties": {"status": {"const": "ok"}}},
-                    "then": {"properties": {"error": {"type": "null"}}},
-                    "else": {"properties": {"error": {"type": "string", "minLength": 1}}}
+                    "if": {
+                      "properties": {
+                        "status": {
+                          "const": "ok"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "error": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "error": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
                   }
                 ],
                 "additionalProperties": false
@@ -251,19 +351,34 @@
           "allOf": [
             {
               "if": {
-                "properties": {"route": {"const": "identifier-aggregator"}},
-                "required": ["route"]
+                "properties": {
+                  "route": {
+                    "const": "identifier-aggregator"
+                  }
+                },
+                "required": [
+                  "route"
+                ]
               },
-              "then": {"required": ["identity_anchor"]},
+              "then": {
+                "required": [
+                  "identity_anchor"
+                ]
+              },
               "else": {
-                "properties": {"identity_anchor": false}
+                "properties": {
+                  "identity_anchor": false
+                }
               }
             }
           ],
           "additionalProperties": false
         },
         "latex_source": {
-          "type": "object",
+          "type": [
+            "object",
+            "null"
+          ],
           "required": [
             "entrypoint",
             "selection",
@@ -314,18 +429,42 @@
           "items": {
             "$ref": "#/$defs/fingerprintRecord"
           }
+        },
+        "pdf_source": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
+        "html_source": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
         }
       },
       "allOf": [
         {
-          "if": {"required": ["metadata_resolution"]},
+          "if": {
+            "required": [
+              "metadata_resolution"
+            ]
+          },
           "then": {
             "properties": {
               "provider_metadata": {
                 "contains": {
                   "type": "object",
-                  "required": ["role"],
-                  "properties": {"role": {"const": "api-metadata-bundle"}}
+                  "required": [
+                    "role"
+                  ],
+                  "properties": {
+                    "role": {
+                      "const": "api-metadata-bundle"
+                    }
+                  }
                 }
               }
             }
@@ -333,38 +472,37 @@
         },
         {
           "if": {
-            "required": ["provider_metadata"],
+            "required": [
+              "provider_metadata"
+            ],
             "properties": {
               "provider_metadata": {
                 "contains": {
                   "type": "object",
-                  "required": ["role"],
-                  "properties": {"role": {"const": "api-metadata-bundle"}}
+                  "required": [
+                    "role"
+                  ],
+                  "properties": {
+                    "role": {
+                      "const": "api-metadata-bundle"
+                    }
+                  }
                 }
               }
             }
           },
-          "then": {"required": ["metadata_resolution"]}
+          "then": {
+            "required": [
+              "metadata_resolution"
+            ]
+          }
         }
       ],
       "additionalProperties": true
     },
     "source_forms": {
       "type": "array",
-      "minItems": 2,
-      "contains": {
-        "type": "object",
-        "required": [
-          "role"
-        ],
-        "properties": {
-          "role": {
-            "const": "latex-source-archive"
-          }
-        }
-      },
-      "minContains": 1,
-      "maxContains": 1,
+      "minItems": 1,
       "items": {
         "allOf": [
           {
@@ -437,26 +575,55 @@
                 }
               }
             }
-          }
-        ]
-      },
-      "allOf": [
-        {
-          "contains": {
-            "type": "object",
-            "required": [
-              "role"
-            ],
-            "properties": {
-              "role": {
-                "const": "latex-source-tree"
-              }
+          },
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "pdf-source"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "required": [
+                "sha256",
+                "bytes"
+              ]
             }
           },
-          "minContains": 1,
-          "maxContains": 1
-        }
-      ]
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "html-source"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "required": [
+                "sha256",
+                "entrypoint",
+                "files"
+              ],
+              "properties": {
+                "entrypoint": {
+                  "$ref": "#/$defs/relativePath"
+                },
+                "files": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        ]
+      }
     },
     "validation": {
       "type": "object",
@@ -468,7 +635,10 @@
       ],
       "properties": {
         "status": {
-          "const": "valid"
+          "enum": [
+            "valid",
+            "partial"
+          ]
         },
         "validated_utc": {
           "type": "string",
@@ -477,7 +647,8 @@
         "publication": {
           "enum": [
             "published-new-tree",
-            "recovered-existing-tree"
+            "recovered-existing-tree",
+            "published-forms"
           ]
         },
         "checks": {
@@ -494,7 +665,7 @@
     },
     "relativePath": {
       "type": "string",
-      "pattern": "^(?!(?:.*\/)?(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\\.|\/|$))(?!(?:.*\/)?\\.{1,2}(?:\/|$))(?!.*[ .](?:\/|$))(?!.*[<>:\"\\\\|?*\\u0000-\\u001F])[^/]+(?:/[^/]+)*$"
+      "pattern": "^(?!(?:.*/)?(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\\.|/|$))(?!(?:.*/)?\\.{1,2}(?:/|$))(?!.*[ .](?:/|$))(?!.*[<>:\"\\\\|?*\\u0000-\\u001F])[^/]+(?:/[^/]+)*$"
     },
     "sha256": {
       "type": "string",
@@ -527,7 +698,8 @@
             "enum": [
               "passed",
               "not-applicable",
-              "waived"
+              "waived",
+              "failed"
             ]
           },
           "reason": {

@@ -17,7 +17,7 @@ from procurement.domain.metadata import ArtifactReference
 from procurement.domain.works import WorkIdentityAnchor
 from procurement.identifiers import is_doi, normalize_doi
 
-MetadataMode = Literal["required", "omit"]
+MetadataMode = Literal["required", "omit", "best-effort"]
 PORTABLE_RELATIVE_PATTERN = (
     r"^(?!(?:.*\/)?(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|"
     r"[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\.|\/|$))"
@@ -105,14 +105,26 @@ class OmitArticleMetadata(DomainModel):
     mode: Literal["omit"] = "omit"
 
 
+class BestEffortMetadata(DomainModel):
+    """Resolve bibliography when available, falling back cleanly without aborting deposit."""
+
+    mode: Literal["best-effort"] = "best-effort"
+    fallback_sources: tuple[str, ...] | None = None
+
+    @field_validator("fallback_sources", mode="before")
+    @classmethod
+    def _fallbacks(cls, value: object) -> tuple[str, ...] | None:
+        return _metadata_fallback_names(value)
+
+
 SourceMetadataInput = Annotated[
-    ArtifactIdentityMetadata | ExplicitDoiMetadata | OmitArticleMetadata,
+    ArtifactIdentityMetadata | ExplicitDoiMetadata | OmitArticleMetadata | BestEffortMetadata,
     Field(discriminator="mode"),
 ]
 
 
 class SourceMaterializationRequest(DomainModel):
-    """One source-only preparation request addressed through configured names."""
+    """One atomic single-leaf preparation request addressed through configured names."""
 
     catalog: str = Field(min_length=1)
     acquisition_slug: str = Field(
@@ -125,6 +137,7 @@ class SourceMaterializationRequest(DomainModel):
     )
     metadata: SourceMetadataInput = Field(default_factory=ArtifactIdentityMetadata)
     rebuild: bool = False
+    strict_latex: bool = False
 
     @field_validator("catalog", mode="before")
     @classmethod
@@ -150,9 +163,13 @@ class SourceMaterializationRequest(DomainModel):
 
     @property
     def metadata_mode(self) -> MetadataMode:
-        """Return the immutable article's coarse metadata state."""
+        """Return the article's coarse metadata resolution strategy."""
 
-        return "omit" if self.metadata.mode == "omit" else "required"
+        if self.metadata.mode == "omit":
+            return "omit"
+        if self.metadata.mode == "best-effort":
+            return "best-effort"
+        return "required"
 
     @property
     def metadata_fallback_sources(self) -> tuple[str, ...] | None:
@@ -180,15 +197,15 @@ class SourceMaterializationResult(DomainModel):
     acquisition_manifest_path: str = Field(min_length=1)
     document_directory: str = Field(min_length=1)
     article_path: str = Field(min_length=1)
-    archive_path: str = Field(min_length=1)
-    source_path: str = Field(min_length=1)
+    archive_path: str | None = Field(default=None, min_length=1)
+    source_path: str | None = Field(default=None, min_length=1)
     metadata_path: str | None = None
     pdf_path: str | None = None
     html_path: str | None = None
-    archive_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    tree_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    archive_kind: Literal["tar+gzip", "single-tex+gzip"]
-    entrypoint: str = Field(min_length=1)
+    archive_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    tree_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    archive_kind: Literal["tar+gzip", "single-tex+gzip"] | None = None
+    entrypoint: str | None = Field(default=None, min_length=1)
     metadata_route: Literal[
         "artifact-provider",
         "aggregator-fallback",
@@ -206,11 +223,24 @@ class SourceMaterializationResult(DomainModel):
             raise ValueError("created must agree with the source-deposit status")
         if (self.metadata_path is None) != (self.metadata_route is None):
             raise ValueError("metadata path and route must either both be present or both be absent")
+        latex_values = (
+            self.archive_path,
+            self.source_path,
+            self.archive_sha256,
+            self.tree_sha256,
+            self.archive_kind,
+            self.entrypoint,
+        )
+        if any(v is not None for v in latex_values) and not all(v is not None for v in latex_values):
+            raise ValueError("LaTeX source-deposit fields must either all be present or all be absent")
+        if self.archive_path is None and self.pdf_path is None and self.html_path is None:
+            raise ValueError("materialization result must include at least one deposited form")
         return self
 
 
 __all__ = [
     "ArtifactIdentityMetadata",
+    "BestEffortMetadata",
     "ExplicitDoiMetadata",
     "MetadataMode",
     "OmitArticleMetadata",

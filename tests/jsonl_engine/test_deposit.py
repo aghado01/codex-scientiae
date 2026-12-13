@@ -1310,5 +1310,160 @@ class TestPinnedDepositPublication(unittest.TestCase):
                 self.assertFalse(os.path.lexists(os.path.join(retired, "article.json")))
 
 
+class TestFormAgnosticDeposit(unittest.TestCase):
+    def _write_pdf(self, document_dir: str, slug: str) -> str:
+        name = f"{slug}.pdf"
+        with open(os.path.join(document_dir, name), "wb") as handle:
+            handle.write(b"%PDF-1.7\npdf-only-fixture\n%%EOF\n")
+        return name
+
+    def _write_html(self, document_dir: str, slug: str) -> str:
+        tree_name = f"{slug}-html"
+        tree_dir = os.path.join(document_dir, tree_name)
+        os.mkdir(tree_dir)
+        with open(
+            os.path.join(tree_dir, f"{slug}.html"), "w", encoding="utf-8"
+        ) as handle:
+            handle.write("<!doctype html><html><body><h1>Fixture</h1></body></html>\n")
+        return tree_name
+
+    def test_pdf_only_deposit_is_valid_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            slug = "2401.00001v1"
+            document_dir = os.path.join(tmpdir, slug)
+            os.mkdir(document_dir)
+            pdf_name = self._write_pdf(document_dir, slug)
+            findings = {
+                "checks": [
+                    {"name": "pdf-source-present", "outcome": "passed"},
+                    {
+                        "name": "html-source-present",
+                        "outcome": "not-applicable",
+                        "reason": "no HTML tree present",
+                    },
+                ],
+                "package_control_files": [],
+            }
+
+            first = deposit_article(
+                document_dir=document_dir,
+                slug=slug,
+                publication="published-forms",
+                findings=findings,
+                pdf=pdf_name,
+            )
+            self.assertEqual("deposited", first.status)
+            self.assertTrue(first.created)
+            self.assertIsNone(first.archive_path)
+            self.assertIsNone(first.source_path)
+            self.assertEqual(
+                ["pdf-source"],
+                [item["role"] for item in first.article["source_forms"]],
+            )
+            self.assertEqual("valid", first.article["validation"]["status"])
+            self.assertEqual(
+                "published-forms", first.article["validation"]["publication"]
+            )
+            self.assertNotIn("latex_source", first.article["evidence"])
+
+            second = deposit_article(
+                document_dir=document_dir,
+                slug=slug,
+                publication="published-forms",
+                findings=findings,
+                pdf=pdf_name,
+            )
+            self.assertEqual("already-deposited", second.status)
+            self.assertFalse(second.created)
+            self.assertEqual(first.article, second.article)
+
+    def test_html_only_and_pdf_plus_html_deposits_succeed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            slug = "2401.00002v1"
+            document_dir = os.path.join(tmpdir, slug)
+            os.mkdir(document_dir)
+            html_name = self._write_html(document_dir, slug)
+            findings = {
+                "checks": [
+                    {
+                        "name": "pdf-source-present",
+                        "outcome": "not-applicable",
+                        "reason": "no PDF present",
+                    },
+                    {"name": "html-source-present", "outcome": "passed"},
+                ],
+                "package_control_files": [],
+            }
+            html_only = deposit_article(
+                document_dir=document_dir,
+                slug=slug,
+                publication="published-forms",
+                findings=findings,
+                html=html_name,
+            )
+            self.assertEqual(
+                ["html-source"],
+                [item["role"] for item in html_only.article["source_forms"]],
+            )
+
+            pdf_name = self._write_pdf(document_dir, slug)
+            rebuilt = deposit_article(
+                document_dir=document_dir,
+                slug=slug,
+                publication="published-forms",
+                findings={
+                    "checks": [
+                        {"name": "pdf-source-present", "outcome": "passed"},
+                        {"name": "html-source-present", "outcome": "passed"},
+                        {
+                            "name": "latex-source-materialization",
+                            "outcome": "failed",
+                            "reason": "corrupt tarball",
+                        },
+                    ],
+                    "package_control_files": [],
+                },
+                pdf=pdf_name,
+                html=html_name,
+                overwrite=True,
+                validation_status="partial",
+            )
+            self.assertEqual("rebuilt", rebuilt.status)
+            self.assertEqual("partial", rebuilt.article["validation"]["status"])
+            self.assertEqual(
+                ["pdf-source", "html-source"],
+                [item["role"] for item in rebuilt.article["source_forms"]],
+            )
+            self.assertEqual(
+                html_only.article["initialized_utc"],
+                rebuilt.article["initialized_utc"],
+            )
+
+    def test_zero_forms_or_partial_latex_arguments_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            slug = "2401.00003v1"
+            document_dir = os.path.join(tmpdir, slug)
+            os.mkdir(document_dir)
+            findings = {
+                "checks": [{"name": "pdf-source-present", "outcome": "not-applicable"}],
+                "package_control_files": [],
+            }
+            with self.assertRaisesRegex(DepositError, "at least one source form"):
+                deposit_article(
+                    document_dir=document_dir,
+                    slug=slug,
+                    publication="published-forms",
+                    findings=findings,
+                )
+            with self.assertRaisesRegex(DepositError, "must be provided together"):
+                deposit_article(
+                    document_dir=document_dir,
+                    slug=slug,
+                    publication="published-new-tree",
+                    findings=findings,
+                    archive=f"{slug}.tar.gz",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

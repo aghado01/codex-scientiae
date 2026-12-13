@@ -20,17 +20,23 @@ from procurement.domain.materialization import (
 )
 from procurement.domain.metadata import DepositMetadataBundle
 from procurement.domain.works import WorkIdentityAnchor
-from procurement.source.contracts import ArchiveLimits
+from procurement.source.contracts import ArchiveLimits, LatexSourceError, SourceArchiveError
 from procurement.source.extraction import SourceArchiveExtractor
 from procurement.source.latex import LatexSourceInspection, LatexSourceInspector
 from procurement.configuration import ArtifactLimitSettings
-from procurement.errors import AcquisitionConflictError, AcquisitionError, SourceMaterializationError
+from procurement.errors import (
+    AcquisitionConflictError,
+    AcquisitionError,
+    MetadataError,
+    ProviderError,
+    SourceMaterializationError,
+)
 from procurement.identifiers import is_doi, normalize_doi
 from procurement.operations.acquisition import adopt_existing_artifact
 from procurement.operations.metadata import MetadataService
 from procurement.storage.acquisitions import collate_acquisition
 from procurement.runtime.concurrency import await_boundary
-from procurement.source.findings import build_source_findings
+from procurement.source.findings import build_form_findings, build_source_findings
 from procurement.storage.acquisitions import AcquisitionItem
 from procurement.storage.source_deposits import (
     SourceDepositItem,
@@ -115,6 +121,18 @@ class SourceMaterializationService:
                     )
                 else:  # pragma: no cover - metadata_mode closes this branch
                     raise SourceMaterializationError("required metadata strategy is invalid")
+        elif request.metadata_mode == "best-effort":
+            metadata = existing.metadata if existing is not None else None
+            if metadata is None:
+                try:
+                    metadata = await self._metadata.collect(
+                        deposit_slug=manifest.slug,
+                        artifact_provider=manifest.artifact.provider,
+                        identifier=manifest.artifact.identifier,
+                        fallback_sources=request.metadata_fallback_sources,
+                    )
+                except (MetadataError, ProviderError, ValueError):
+                    metadata = None
 
         return await self._run_sync(
             self._materialize,
@@ -149,13 +167,9 @@ class SourceMaterializationService:
     @staticmethod
     def _forms(
         manifest: AcquisitionManifest,
-    ) -> tuple[AcquiredArtifact, AcquiredArtifact | None, AcquiredArtifact | None]:
+    ) -> tuple[AcquiredArtifact | None, AcquiredArtifact | None, AcquiredArtifact | None]:
         source = next((form for form in manifest.forms if form.kind == "source"), None)
-        if source is None:
-            raise SourceMaterializationError(
-                f"acquisition {manifest.slug!r} has no source artifact"
-            )
-        if source.format != "application/gzip":
+        if source is not None and source.format != "application/gzip":
             raise SourceMaterializationError("source artifact is not a gzip payload")
         pdf = next((form for form in manifest.forms if form.kind == "pdf"), None)
         if pdf is not None and pdf.format != "application/pdf":
@@ -163,6 +177,10 @@ class SourceMaterializationService:
         html = next((form for form in manifest.forms if form.kind == "html"), None)
         if html is not None and html.format != HTML_TREE_FORMAT:
             raise SourceMaterializationError("HTML artifact has an unexpected media type")
+        if source is None and pdf is None and html is None:
+            raise SourceMaterializationError(
+                f"acquisition {manifest.slug!r} has no materializable artifact form"
+            )
         return source, pdf, html
 
     def _adopt_unreceipted_pdf(
@@ -268,7 +286,11 @@ class SourceMaterializationService:
             source_form, pdf_form, html_form = self._forms(manifest)
             manifest, pdf_form = self._adopt_unreceipted_pdf(acq, manifest, pdf_form)
             manifest, html_form = self._adopt_unreceipted_html(acq, manifest, html_form)
-            source_path = acq.validate_form(source_form)
+            source_path = (
+                acq.validate_form(source_form)
+                if source_form is not None
+                else None
+            )
             pdf_source = (
                 acq.validate_form(pdf_form)
                 if pdf_form is not None
@@ -300,6 +322,9 @@ class SourceMaterializationService:
                         "resolved API metadata does not match the requested "
                         "bibliographic identity"
                     )
+            elif request.metadata_mode == "best-effort":
+                if existing is not None and existing.metadata is not None:
+                    metadata = existing.metadata
             elif metadata is not None:
                 raise SourceMaterializationError(
                     "metadata-free publication received an API metadata bundle"
@@ -319,6 +344,7 @@ class SourceMaterializationService:
                 identity_anchor=request.identity_anchor,
                 main_tex=request.main_tex or "",
                 overwrite=request.rebuild,
+                strict_latex=request.strict_latex,
             )
 
     def _publish(
@@ -326,8 +352,8 @@ class SourceMaterializationService:
         item: SourceDepositItem,
         acq: AcquisitionItem,
         manifest: AcquisitionManifest,
-        source_form: AcquiredArtifact,
-        source_path: Path,
+        source_form: AcquiredArtifact | None,
+        source_path: Path | None,
         pdf_form: AcquiredArtifact | None,
         pdf_source: Path | None,
         html_form: AcquiredArtifact | None,
@@ -337,125 +363,188 @@ class SourceMaterializationService:
         identity_anchor: WorkIdentityAnchor | None,
         main_tex: str,
         overwrite: bool = False,
+        strict_latex: bool = False,
     ) -> SourceMaterializationResult:
-        if source_path.parent != item.directory:
-            raise SourceMaterializationError(
-                "source artifact is not in the catalog document directory"
-            )
-        archive_leaf = source_form.path
-        candidate = item.new_tree_stage()
-        try:
-            with item.pin_tree_stage(candidate) as candidate_root:
-                extraction = self._extractor.extract_pinned(
-                    item.publication_root,
-                    source_path,
-                    candidate_root,
-                )
-                candidate_inspection = self._inspector.inspect(
-                    candidate,
-                    slug=manifest.slug,
-                    main_tex=main_tex,
-                    publication_root=candidate_root,
-                )
-            if extraction.archive_sha256 != source_form.sha256:
+        pdf_path: str | None = None
+        pdf_leaf: str | None = None
+        if pdf_form is not None and pdf_source is not None:
+            if pdf_source.parent != item.directory:
                 raise SourceMaterializationError(
-                    "expanded source archive does not match its acquisition receipt"
+                    "PDF artifact is not in the catalog document directory"
                 )
-            self._assert_declared_identity(candidate_inspection, metadata)
+            pdf_leaf = pdf_form.path
+            pdf_path = str(pdf_source)
+        else:
+            if item.exists(item.pdf_path):
+                raise SourceMaterializationError(
+                    f"unreceipted PDF occupies the source deposit: '{item.pdf_path}'"
+                )
 
-            pdf_path: str | None = None
-            pdf_leaf: str | None = None
-            if pdf_form is not None and pdf_source is not None:
-                if pdf_source.parent != item.directory:
-                    raise SourceMaterializationError(
-                        "PDF artifact is not in the catalog document directory"
-                    )
-                pdf_leaf = pdf_form.path
-                pdf_path = str(pdf_source)
-            else:
-                if item.exists(item.pdf_path):
-                    raise SourceMaterializationError(
-                        f"unreceipted PDF occupies the source deposit: '{item.pdf_path}'"
-                    )
+        html_path: str | None = None
+        html_leaf: str | None = None
+        if html_form is not None and html_source is not None:
+            if html_source.parent != item.directory:
+                raise SourceMaterializationError(
+                    "HTML artifact is not in the catalog document directory"
+                )
+            html_leaf = html_form.path
+            html_path = str(html_source)
+        else:
+            if item.exists(item.html_path):
+                raise SourceMaterializationError(
+                    f"unreceipted HTML tree occupies the source deposit: '{item.html_path}'"
+                )
 
-            html_path: str | None = None
-            html_leaf: str | None = None
-            if html_form is not None and html_source is not None:
-                if html_source.parent != item.directory:
-                    raise SourceMaterializationError(
-                        "HTML artifact is not in the catalog document directory"
-                    )
-                html_leaf = html_form.path
-                html_path = str(html_source)
-            else:
-                if item.exists(item.html_path):
-                    raise SourceMaterializationError(
-                        f"unreceipted HTML tree occupies the source deposit: '{item.html_path}'"
-                    )
+        has_fallback_forms = pdf_leaf is not None or html_leaf is not None
+        latex_fallback_error: str | None = None
 
-            metadata_path: str | None = None
-            metadata_route = None
-            if metadata is not None:
-                metadata = item.publish_metadata(
-                    metadata,
+        if source_form is not None and source_path is not None:
+            if source_path.parent != item.directory:
+                raise SourceMaterializationError(
+                    "source artifact is not in the catalog document directory"
+                )
+            archive_leaf = source_form.path
+            candidate = item.new_tree_stage()
+            try:
+                with item.pin_tree_stage(candidate) as candidate_root:
+                    extraction = self._extractor.extract_pinned(
+                        item.publication_root,
+                        source_path,
+                        candidate_root,
+                    )
+                    candidate_inspection = self._inspector.inspect(
+                        candidate,
+                        slug=manifest.slug,
+                        main_tex=main_tex,
+                        publication_root=candidate_root,
+                    )
+                if extraction.archive_sha256 != source_form.sha256:
+                    raise SourceMaterializationError(
+                        "expanded source archive does not match its acquisition receipt"
+                    )
+                self._assert_declared_identity(candidate_inspection, metadata)
+
+                metadata_path: str | None = None
+                metadata_route = None
+                if metadata is not None:
+                    metadata = item.publish_metadata(
+                        metadata,
+                        artifact=manifest.artifact,
+                        identity_anchor=identity_anchor,
+                    )
+                    metadata_path = str(item.metadata_path)
+                    metadata_route = metadata.route
+
+                installed = item.install_tree(
+                    candidate,
+                    candidate_inspection,
+                    inspector=self._inspector,
+                    main_tex=main_tex,
+                )
+                findings = build_source_findings(extraction, installed.inspection)
+                deposit = self._article_deposit(
+                    document_dir=str(item.directory),
+                    slug=manifest.slug,
+                    archive=archive_leaf,
+                    archive_sha256=extraction.archive_sha256,
+                    archive_kind=extraction.archive_kind,
+                    tree=f"{manifest.slug}-tex",
+                    tree_sha256=installed.inspection.tree_sha256,
+                    files=installed.inspection.file_count,
+                    tex_files=installed.inspection.tex_file_count,
+                    entrypoint=installed.inspection.entrypoint,
+                    entrypoint_selection=installed.inspection.entrypoint_selection,
+                    publication=installed.publication,
+                    findings=findings,
+                    metadata_json=(item.metadata_path.name if metadata is not None else None),
+                    pdf=pdf_leaf,
+                    html=html_leaf,
+                    lock_timeout=self._lock_timeout,
+                    publication_root=item.publication_root,
+                    overwrite=overwrite,
+                )
+                item.assert_current()
+                acq.assert_current()
+                return SourceMaterializationResult(
+                    catalog=item.catalog,
+                    slug=manifest.slug,
+                    status=deposit.status,
+                    created=deposit.created,
                     artifact=manifest.artifact,
-                    identity_anchor=identity_anchor,
+                    acquisition_manifest_path=str(acq.manifest_path),
+                    document_directory=str(item.directory),
+                    article_path=deposit.article_path,
+                    archive_path=str(source_path),
+                    source_path=installed.path,
+                    metadata_path=metadata_path,
+                    pdf_path=pdf_path,
+                    html_path=html_path,
+                    archive_sha256=extraction.archive_sha256,
+                    tree_sha256=installed.inspection.tree_sha256,
+                    archive_kind=extraction.archive_kind,
+                    entrypoint=installed.inspection.entrypoint,
+                    metadata_route=metadata_route,
                 )
-                metadata_path = str(item.metadata_path)
-                metadata_route = metadata.route
+            except (SourceArchiveError, LatexSourceError) as exc:
+                if strict_latex or not has_fallback_forms:
+                    raise
+                latex_fallback_error = str(exc)
+            finally:
+                item.discard_tree_stage(candidate)
 
-            installed = item.install_tree(
-                candidate,
-                candidate_inspection,
-                inspector=self._inspector,
-                main_tex=main_tex,
-            )
-            findings = build_source_findings(extraction, installed.inspection)
-            deposit = self._article_deposit(
-                document_dir=str(item.directory),
-                slug=manifest.slug,
-                archive=archive_leaf,
-                archive_sha256=extraction.archive_sha256,
-                archive_kind=extraction.archive_kind,
-                tree=f"{manifest.slug}-tex",
-                tree_sha256=installed.inspection.tree_sha256,
-                files=installed.inspection.file_count,
-                tex_files=installed.inspection.tex_file_count,
-                entrypoint=installed.inspection.entrypoint,
-                entrypoint_selection=installed.inspection.entrypoint_selection,
-                publication=installed.publication,
-                findings=findings,
-                metadata_json=(item.metadata_path.name if metadata is not None else None),
-                pdf=pdf_leaf,
-                html=html_leaf,
-                lock_timeout=self._lock_timeout,
-                publication_root=item.publication_root,
-                overwrite=overwrite,
-            )
-            item.assert_current()
-            acq.assert_current()
-            return SourceMaterializationResult(
-                catalog=item.catalog,
-                slug=manifest.slug,
-                status=deposit.status,
-                created=deposit.created,
+        # Non-LaTeX deposit (PDF-only, HTML-only, PDF+HTML) or LaTeX-failure fallback.
+        metadata_path = None
+        metadata_route = None
+        if metadata is not None:
+            metadata = item.publish_metadata(
+                metadata,
                 artifact=manifest.artifact,
-                acquisition_manifest_path=str(acq.manifest_path),
-                document_directory=str(item.directory),
-                article_path=deposit.article_path,
-                archive_path=str(source_path),
-                source_path=installed.path,
-                metadata_path=metadata_path,
-                pdf_path=pdf_path,
-                html_path=html_path,
-                archive_sha256=extraction.archive_sha256,
-                tree_sha256=installed.inspection.tree_sha256,
-                archive_kind=extraction.archive_kind,
-                entrypoint=installed.inspection.entrypoint,
-                metadata_route=metadata_route,
+                identity_anchor=identity_anchor,
             )
-        finally:
-            item.discard_tree_stage(candidate)
+            metadata_path = str(item.metadata_path)
+            metadata_route = metadata.route
+
+        findings = build_form_findings(
+            has_pdf=pdf_leaf is not None,
+            has_html=html_leaf is not None,
+            latex_error=latex_fallback_error,
+        )
+        validation_status = "partial" if latex_fallback_error is not None else "valid"
+        deposit = self._article_deposit(
+            document_dir=str(item.directory),
+            slug=manifest.slug,
+            publication="published-forms",
+            findings=findings,
+            metadata_json=(item.metadata_path.name if metadata is not None else None),
+            pdf=pdf_leaf,
+            html=html_leaf,
+            lock_timeout=self._lock_timeout,
+            publication_root=item.publication_root,
+            overwrite=overwrite,
+            validation_status=validation_status,
+        )
+        item.assert_current()
+        acq.assert_current()
+        return SourceMaterializationResult(
+            catalog=item.catalog,
+            slug=manifest.slug,
+            status=deposit.status,
+            created=deposit.created,
+            artifact=manifest.artifact,
+            acquisition_manifest_path=str(acq.manifest_path),
+            document_directory=str(item.directory),
+            article_path=deposit.article_path,
+            archive_path=None,
+            source_path=None,
+            metadata_path=metadata_path,
+            pdf_path=pdf_path,
+            html_path=html_path,
+            archive_sha256=None,
+            tree_sha256=None,
+            archive_kind=None,
+            entrypoint=None,
+            metadata_route=metadata_route,
+        )
 
     @staticmethod
     def _assert_declared_identity(

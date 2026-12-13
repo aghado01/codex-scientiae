@@ -206,7 +206,7 @@ class SourceDepositItem:
         article_mode: MetadataMode = (
             "required" if "metadata_resolution" in article["evidence"] else "omit"
         )
-        if article_mode != requested_mode:
+        if requested_mode != "best-effort" and article_mode != requested_mode:
             raise SourceMaterializationError(
                 f"existing article.json uses metadata mode {article_mode!r}, not {requested_mode!r}"
             )

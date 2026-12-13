@@ -64,34 +64,14 @@ Run commands from the repository root or supply another explicit/relative docume
    optional and does not replace filesystem validation.
 4. Do not manually create `article.json` or copy an old extraction into `{slug}-tex/` merely to satisfy the
    shape. Let the transaction establish those assertions.
-5. Publish the deposit:
+5. Publish the deposit through Python `procurement` (via `scientiae-procurement` MCP `materialize_source_deposit` / `procure_source` or `scientiae-procure-batch`).
+6. Validate an `article.json` directly through `jsonl_engine`:
 
    ```pwsh
-   . ./src/procurement/scripts/latex-source.ps1
-   New-LatexSourceDeposit -DocumentDir './supellex-private/<segment>/<slug>'
+   .venv\Scripts\python.exe -m jsonl_engine validate-json ./supellex-private/<segment>/<slug>/article.json article.schema.json
    ```
 
-6. Inspect the returned status and validate the article when reviewing a migration:
-
-   ```pwsh
-   Import-Module ./src/jsonl_engine-client/jsonl_engine-client.psd1
-   $articlePath = (Resolve-Path './supellex-private/<segment>/<slug>/article.json').Path
-   $validated = @(Invoke-JsonlEngineCommand `
-       -Verb validate-json -Argument @($articlePath, 'article.schema.json'))
-   if ($validated.Count -ne 1) { throw "expected one validated article" }
-   $validated[0].value
-   ```
-
-`New-LatexSourceDeposit` is one transaction across two runtimes. PowerShell owns extraction, source
-confinement, entrypoint selection, LaTeX declarations, the tree fingerprint, and the probe ledger. It holds
-the per-document source lock until finalization completes. The document root, extracted descendants, and
-explicit or implicitly discovered archive, provider, PDF, and findings inputs may not traverse symbolic links
-or reparse points. Python independently rechecks confinement and portable paths, establishes file-generation
-witnesses, projects provider evidence, and applies `article.schema.json` plus `ArticleManifest` cross-field
-relations before creating `article.json` last. It checks the source witnesses again after publication; drift
-rolls back only the exact article this transaction created, while a concurrently replaced sentinel is never
-deleted. Existing equivalent evidence is returned idempotently; an existing article or source tree with
-different evidence is a conflict, never an overwrite. Failure publishes no partial article.
+Deposit publication runs entirely in Python (`procurement.operations.materialization` + `jsonl_engine.deposit`). It holds the per-document write lock until finalization completes, enforces confined portable paths (no symlinks or reparse points), establishes file-generation witnesses, projects optional metadata evidence, applies `article.schema.json` plus `ArticleManifest` cross-field relations, and writes `article.json` atomically last. Existing equivalent evidence is returned idempotently; failure publishes no partial article.
 
 ## Inventory and batch migration
 
@@ -99,27 +79,21 @@ The canonical localized inventory model is a deterministic JSONL materialization
 `article.json` objects. Each flat `codex-scientiae/article/0.1` object is inserted verbatim as one row, with
 `/slug` as its declared identity.
 
-On-demand helpers:
+Rebuild or fold inventories through Python `jsonl_engine` or the `procurement` MCP (`rebuild_article_inventory` / `fold_article_inventory`):
 
 ```pwsh
-# Full unpack/validate/deposit ceremony for arXiv-shaped archives under a catalog parent
-pwsh -File ./src/procurement/scripts/catalog.ps1 -DepositBatch -CatalogDir ./supellex-private/staging
-
 # Sweep direct-child article.json and build inventory.jsonl via jsonl_engine
-pwsh -File ./src/procurement/scripts/catalog.ps1 -Build -CatalogDir ./supellex-private/staging
-
-# Overwrite an existing inventory.jsonl
-pwsh -File ./src/procurement/scripts/catalog.ps1 -Build -CatalogDir ./supellex-private/staging -Force
+.venv\Scripts\python.exe -m jsonl_engine build-inventory ./supellex-private/staging --force
 
 # Fold child inventories into a parent inventory.jsonl
-pwsh -File ./src/procurement/scripts/catalog.ps1 -Fold -CatalogDir ./supellex-private/gauntlet -Force
+.venv\Scripts\python.exe -m jsonl_engine fold-inventory ./supellex-private/gauntlet --force
 ```
 
 After procuring into a destination, rebuild that destination's first-order `inventory.jsonl`
 (`rebuild_article_inventory`, `force=true`). Fold a parent inventory only when asked
 (`fold_article_inventory`).
 
-Do not create new `metadata.json` sentinels. Deposit publication is `New-LatexSourceDeposit` (`article.json`).
+Do not create new `metadata.json` sentinels. Deposit publication writes `article.json`.
 
 ## Existing top-level segments
 

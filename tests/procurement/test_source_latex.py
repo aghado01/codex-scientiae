@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 
 from procurement.source.contracts import ArchiveLimits, LatexSourceError
-from procurement.source.latex import inspect_latex_source_tree
+from procurement.source.extraction import ArchiveExtraction
+from procurement.source.findings import build_source_findings
+from procurement.source.latex import NonUtf8LatexFile, inspect_latex_source_tree
 from procurement.source.tree import fingerprint_source_tree
 
 
@@ -187,15 +189,42 @@ class LatexSourceTests(unittest.TestCase):
             inspect_latex_source_tree(tree)
         self.assertEqual((), inspect_latex_source_tree(tree, main_tex="paper.tex").duplicate_copies)
 
-    def test_inspection_requires_strict_utf8_for_every_tex_file(self) -> None:
-        tree = self.root / "invalid-tex"
+    def test_inspection_falls_back_on_non_utf8_tex_and_emits_waived_probe(self) -> None:
+        tree = self.root / "legacy-encoding-tex"
         tree.mkdir()
         (tree / "main.tex").write_text(
             "\\documentclass{article}\n\\begin{document}x\\end{document}\n",
             encoding="utf-8",
         )
-        (tree / "unused.tex").write_bytes(b"\xff")
-        with self.assertRaisesRegex(LatexSourceError, "not valid UTF-8"):
+        (tree / "unused.tex").write_bytes(b"% legacy comment: caf\xe9\n")
+        inspection = inspect_latex_source_tree(tree)
+        self.assertEqual("main.tex", inspection.entrypoint)
+        self.assertEqual(
+            (NonUtf8LatexFile(path="unused.tex", fallback_encoding="cp1252"),),
+            inspection.non_utf8_files,
+        )
+        extraction = ArchiveExtraction(
+            archive_path="source.tar.gz",
+            destination_path=str(tree),
+            archive_kind="tar+gzip",
+            archive_entries=2,
+            archive_sha256="a" * 64,
+            gzip_payload_bytes=10,
+            extracted_bytes=10,
+        )
+        checks = {
+            item["name"]: item
+            for item in build_source_findings(extraction, inspection)["checks"]
+        }
+        self.assertEqual("waived", checks["tex-valid-utf8"]["outcome"])
+        self.assertEqual(
+            [{"path": "unused.tex", "fallback_encoding": "cp1252"}],
+            checks["tex-valid-utf8"]["non_utf8_files"],
+        )
+
+        # NUL bytes still indicate binary corruption and must be rejected.
+        (tree / "unused.tex").write_bytes(b"\\section{bad}\x00\n")
+        with self.assertRaisesRegex(LatexSourceError, "contains NUL"):
             inspect_latex_source_tree(tree)
 
     def test_input_resolution_rejects_escape_missing_cycle_and_depth_overflow(self) -> None:
@@ -268,7 +297,7 @@ class LatexSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(LatexSourceError, "no document environment"):
             inspect_latex_source_tree(incomplete)
 
-    def test_non_tex_literal_input_is_strictly_decoded_and_fingerprinted(self) -> None:
+    def test_non_tex_literal_input_is_decoded_and_fingerprinted_with_utf8_fallback(self) -> None:
         tree = self.root / "literal-input"
         tree.mkdir()
         (tree / "main.tex").write_text(
@@ -283,9 +312,20 @@ class LatexSourceTests(unittest.TestCase):
         self.assertEqual(("Literal Input",), inspection.embedded_metadata.authors_tex)
         self.assertEqual(2, inspection.file_count)
         self.assertEqual(1, inspection.tex_file_count)
+        self.assertEqual((), inspection.non_utf8_files)
 
-        (tree / "fragment").write_bytes(b"\xff")
-        with self.assertRaisesRegex(LatexSourceError, "not valid UTF-8"):
+        (tree / "fragment").write_bytes(
+            b"\\author{Ren\xe9}\n\\begin{document}x\\end{document}\n"
+        )
+        legacy = inspect_latex_source_tree(tree)
+        self.assertEqual(("René",), legacy.embedded_metadata.authors_tex)
+        self.assertEqual(
+            (NonUtf8LatexFile(path="fragment", fallback_encoding="cp1252"),),
+            legacy.non_utf8_files,
+        )
+
+        (tree / "fragment").write_bytes(b"\x00\\begin{document}x\\end{document}\n")
+        with self.assertRaisesRegex(LatexSourceError, "contains NUL"):
             inspect_latex_source_tree(tree)
 
     def test_nested_inputs_resolve_from_the_compile_root(self) -> None:

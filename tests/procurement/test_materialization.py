@@ -24,6 +24,7 @@ from jsonl_engine.kinds.article import ArticleManifest
 from procurement.configuration import ArtifactLimitSettings
 from procurement.domain.materialization import (
     ArtifactIdentityMetadata,
+    BestEffortMetadata,
     ExplicitDoiMetadata,
     OmitArticleMetadata,
     SourceMaterializationRequest,
@@ -37,7 +38,11 @@ from procurement.source.latex import (
 )
 from procurement.source.findings import build_source_findings
 from procurement.source.tree import TreeFile
-from procurement.errors import AcquisitionConflictError, SourceMaterializationError
+from procurement.errors import (
+    AcquisitionConflictError,
+    MetadataError,
+    SourceMaterializationError,
+)
 from procurement.domain.metadata import (
     ApiResponseEvidence,
     ArtifactReference,
@@ -53,6 +58,7 @@ from procurement.domain.works import (
     WorkRecord,
 )
 from procurement.domain.acquisition.receipts import AcquiredArtifact, AcquisitionManifest
+from procurement.operations.acquisition import adopt_existing_artifact
 from procurement.operations.catalogs import ArticleCatalogService
 from procurement.operations.local_import import LocalImportRequest, LocalImportService
 from procurement.operations.materialization import SourceMaterializationService
@@ -111,6 +117,21 @@ class RejectingMetadataService:
 
     async def collect_by_doi(self, **kwargs: object) -> DepositMetadataBundle:
         raise AssertionError(f"metadata collection must not run: {kwargs}")
+
+
+class FailingMetadataService:
+    """Simulate unavailable aggregator/provider metadata for best-effort tests."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def collect(self, **kwargs: object) -> DepositMetadataBundle:
+        self.calls.append(dict(kwargs))
+        raise MetadataError("upstream metadata unavailable")
+
+    async def collect_by_doi(self, **kwargs: object) -> DepositMetadataBundle:
+        self.calls.append(dict(kwargs))
+        raise MetadataError("upstream DOI metadata unavailable")
 
 
 @pytest.fixture
@@ -1203,3 +1224,163 @@ def test_materialization_result_enforces_status_and_metadata_pairs() -> None:
         SourceMaterializationResult.model_validate(
             {**base, "metadata_path": "metadata.json"}
         )
+
+
+def test_pdf_only_materialization_deposits_valid_article_without_latex(
+    layout: Layout,
+) -> None:
+    pdf_form = AcquiredArtifact(
+        kind="pdf",
+        path=f"{SLUG}.pdf",
+        format="application/pdf",
+        bytes=len(PDF),
+        sha256=hashlib.sha256(PDF).hexdigest(),
+        origin_url=f"https://arxiv.org/pdf/{SLUG}",
+        candidate_id="arxiv-pdf",
+        fetched_at=NOW,
+    )
+    with layout.acquisitions.transaction(SLUG) as item:
+        (item.directory / pdf_form.path).write_bytes(PDF)
+        item.publish_manifest(
+            AcquisitionManifest(slug=SLUG, artifact=artifact(), forms=(pdf_form,))
+        )
+
+    metadata = StaticMetadataService(metadata_bundle())
+    materializer = service(layout, metadata)
+    first = asyncio.run(materializer.materialize(request(metadata_mode="required")))
+
+    article = json.loads(Path(first.article_path).read_bytes())
+    assert first.status == "deposited"
+    assert first.created is True
+    assert first.archive_path is None
+    assert first.source_path is None
+    assert first.pdf_path == str(layout.catalog_root / SLUG / f"{SLUG}.pdf")
+    assert first.metadata_route == "artifact-provider"
+    assert [form["role"] for form in article["source_forms"]] == ["pdf-source"]
+    assert article["validation"]["status"] == "valid"
+    assert article["validation"]["publication"] == "published-forms"
+    assert "latex_source" not in article["evidence"]
+
+    second = asyncio.run(materializer.materialize(request(metadata_mode="required")))
+    assert second.status == "already-deposited"
+    assert second.created is False
+    assert second.archive_path is None
+    assert second.pdf_path == first.pdf_path
+
+
+def test_html_only_materialization_deposits_valid_article_without_latex(
+    layout: Layout,
+) -> None:
+    html_leaf = f"{SLUG}-html"
+    with layout.acquisitions.transaction(SLUG) as item:
+        tree_dir = item.directory / html_leaf
+        tree_dir.mkdir()
+        (tree_dir / f"{SLUG}.html").write_text(
+            "<!doctype html><html><body><h1>HTML Only</h1></body></html>\n",
+            encoding="utf-8",
+        )
+        adopted = adopt_existing_artifact(
+            item,
+            kind="html",
+            target_leaf=html_leaf,
+            media_type="application/x-html-source-tree",
+            payload_kind="html",
+            minimum_bytes=16,
+            maximum_bytes=1024 * 1024,
+            maximum_expanded_source_bytes=1,
+        )
+        item.publish_manifest(
+            AcquisitionManifest(slug=SLUG, artifact=artifact(), forms=(adopted,))
+        )
+
+    result = asyncio.run(
+        service(layout, RejectingMetadataService()).materialize(
+            request(metadata_mode="omit")
+        )
+    )
+    article = json.loads(Path(result.article_path).read_bytes())
+    assert result.status == "deposited"
+    assert result.archive_path is None
+    assert result.source_path is None
+    assert result.html_path == str(layout.catalog_root / SLUG / html_leaf)
+    assert [form["role"] for form in article["source_forms"]] == ["html-source"]
+    assert article["validation"]["publication"] == "published-forms"
+    assert article["validation"]["status"] == "valid"
+
+
+def test_latex_failure_falls_back_to_pdf_unless_strict_latex(layout: Layout) -> None:
+    broken_tarball = b"\x1f\x8b\x08\x00not-a-valid-gzip-stream"
+    stage_source(layout, broken_tarball)
+    add_pdf_to_receipt(layout)
+
+    materializer = service(layout, RejectingMetadataService())
+    with pytest.raises(SourceMaterializationError):
+        asyncio.run(
+            materializer.materialize(
+                SourceMaterializationRequest(
+                    catalog="primary",
+                    acquisition_slug=SLUG,
+                    metadata=OmitArticleMetadata(),
+                    strict_latex=True,
+                )
+            )
+        )
+    assert not (layout.catalog_root / SLUG / "article.json").exists()
+
+    fallback = asyncio.run(
+        materializer.materialize(
+            SourceMaterializationRequest(
+                catalog="primary",
+                acquisition_slug=SLUG,
+                metadata=OmitArticleMetadata(),
+                strict_latex=False,
+            )
+        )
+    )
+    article = json.loads(Path(fallback.article_path).read_bytes())
+    assert fallback.status == "deposited"
+    assert fallback.archive_path is None
+    assert fallback.source_path is None
+    assert fallback.pdf_path == str(layout.catalog_root / SLUG / f"{SLUG}.pdf")
+    assert [form["role"] for form in article["source_forms"]] == ["pdf-source"]
+    assert article["validation"]["status"] == "partial"
+    assert article["validation"]["publication"] == "published-forms"
+    probes = {item["name"]: item for item in article["validation"]["checks"]}
+    assert probes["latex-source-materialization"]["outcome"] == "failed"
+
+
+def test_best_effort_metadata_falls_back_to_metadata_free_deposit(
+    layout: Layout,
+) -> None:
+    stage_source(layout, tar_gzip_source())
+    failing_metadata = FailingMetadataService()
+    materializer = service(layout, failing_metadata)
+
+    first = asyncio.run(
+        materializer.materialize(
+            SourceMaterializationRequest(
+                catalog="primary",
+                acquisition_slug=SLUG,
+                metadata=BestEffortMetadata(),
+            )
+        )
+    )
+    article = json.loads(Path(first.article_path).read_bytes())
+    assert len(failing_metadata.calls) == 1
+    assert first.status == "deposited"
+    assert first.metadata_path is None
+    assert first.metadata_route is None
+    assert article["evidence"]["provider_metadata"] == []
+    assert "metadata_resolution" not in article["evidence"]
+
+    second = asyncio.run(
+        materializer.materialize(
+            SourceMaterializationRequest(
+                catalog="primary",
+                acquisition_slug=SLUG,
+                metadata=BestEffortMetadata(),
+            )
+        )
+    )
+    assert second.status == "already-deposited"
+    assert second.metadata_path is None

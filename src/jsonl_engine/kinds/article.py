@@ -96,64 +96,98 @@ class ArticleManifest(BaseStore):
         record = super().validate_record(record)
 
         indexed_forms = list(enumerate(record["source_forms"]))
-        archive_index, archive = next(
-            item for item in indexed_forms if item[1]["role"] == "latex-source-archive"
-        )
-        tree_index, tree = next(
-            item for item in indexed_forms if item[1]["role"] == "latex-source-tree"
-        )
-        latex_evidence = record["evidence"]["latex_source"]
+        archives = [
+            item for item in indexed_forms if item[1].get("role") == "latex-source-archive"
+        ]
+        trees = [
+            item for item in indexed_forms if item[1].get("role") == "latex-source-tree"
+        ]
+        latex_evidence = record["evidence"].get("latex_source")
 
         def conflict(message: str, *path: Any) -> None:
             raise jsonschema.ValidationError(message, path=path)
 
-        if archive_index != 0 or tree_index != 1:
+        if len(archives) > 1:
+            conflict("source_forms may contain at most one latex-source-archive", "source_forms")
+        if len(trees) > 1:
+            conflict("source_forms may contain at most one latex-source-tree", "source_forms")
+        if bool(archives) != bool(trees):
             conflict(
-                "source_forms must begin with the sole archive followed by the sole source tree",
+                "latex-source-archive and latex-source-tree must appear together in source_forms",
                 "source_forms",
             )
-        if archive["path"] not in source_archive_names(record["slug"]):
+
+        has_latex = bool(archives)
+        if has_latex:
+            archive_index, archive = archives[0]
+            tree_index, tree = trees[0]
+            if latex_evidence is None:
+                conflict(
+                    "evidence latex_source is required when latex-source-tree is present",
+                    "evidence",
+                    "latex_source",
+                )
+            if archive_index != 0 or tree_index != 1:
+                conflict(
+                    "source_forms must begin with the sole archive followed by the sole source tree",
+                    "source_forms",
+                )
+            if archive["path"] not in source_archive_names(record["slug"]):
+                conflict(
+                    "latex-source-archive path must be '<slug>.tar.gz' or 'arXiv-<slug>.tar.gz'",
+                    "source_forms",
+                    archive_index,
+                    "path",
+                )
+            if tree["path"] != f"{record['slug']}-tex":
+                conflict(
+                    "latex-source-tree path must be '<slug>-tex'",
+                    "source_forms",
+                    tree_index,
+                    "path",
+                )
+            if tree["tex_files"] > tree["files"]:
+                conflict(
+                    "latex-source-tree tex_files cannot exceed files",
+                    "source_forms",
+                    tree_index,
+                    "tex_files",
+                )
+            if tree["derived_from"] != archive["path"]:
+                conflict(
+                    "latex-source-tree derived_from must equal the sole archive path",
+                    "source_forms",
+                    tree_index,
+                    "derived_from",
+                )
+            if latex_evidence["entrypoint"] != tree["entrypoint"]:
+                conflict(
+                    "evidence latex_source entrypoint must equal the source-tree entrypoint",
+                    "evidence",
+                    "latex_source",
+                    "entrypoint",
+                )
+            if latex_evidence["selection"] != tree["entrypoint_selection"]:
+                conflict(
+                    "evidence latex_source selection must equal the source-tree entrypoint_selection",
+                    "evidence",
+                    "latex_source",
+                    "selection",
+                )
+        elif latex_evidence is not None:
             conflict(
-                "latex-source-archive path must be '<slug>.tar.gz' or 'arXiv-<slug>.tar.gz'",
-                "source_forms",
-                archive_index,
-                "path",
-            )
-        if tree["path"] != f"{record['slug']}-tex":
-            conflict(
-                "latex-source-tree path must be '<slug>-tex'",
-                "source_forms",
-                tree_index,
-                "path",
-            )
-        if tree["tex_files"] > tree["files"]:
-            conflict(
-                "latex-source-tree tex_files cannot exceed files",
-                "source_forms",
-                tree_index,
-                "tex_files",
-            )
-        if tree["derived_from"] != archive["path"]:
-            conflict(
-                "latex-source-tree derived_from must equal the sole archive path",
-                "source_forms",
-                tree_index,
-                "derived_from",
-            )
-        if latex_evidence["entrypoint"] != tree["entrypoint"]:
-            conflict(
-                "evidence latex_source entrypoint must equal the source-tree entrypoint",
+                "evidence latex_source requires a latex-source-tree in source_forms",
                 "evidence",
                 "latex_source",
-                "entrypoint",
             )
-        if latex_evidence["selection"] != tree["entrypoint_selection"]:
-            conflict(
-                "evidence latex_source selection must equal the source-tree entrypoint_selection",
-                "evidence",
-                "latex_source",
-                "selection",
-            )
+
+        pdf_forms = [
+            (index, form)
+            for index, form in indexed_forms
+            if form.get("role") == "pdf-source"
+        ]
+        if len(pdf_forms) > 1:
+            conflict("source_forms may contain at most one pdf-source", "source_forms")
 
         html_forms = [
             (index, form)
@@ -164,7 +198,7 @@ class ArticleManifest(BaseStore):
             conflict("source_forms may contain at most one html-source", "source_forms")
         if html_forms:
             html_index, html = html_forms[0]
-            if html_index < 2:
+            if has_latex and html_index < 2:
                 conflict(
                     "html-source cannot occupy the archive or source-tree slots",
                     "source_forms",

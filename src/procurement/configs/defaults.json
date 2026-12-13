@@ -40,7 +40,7 @@
     "catalogs": [
       {
         "name": "inventory",
-        "path": "supellex-private/staging"
+        "path": "supellex/staging"
       }
     ],
     "local_inboxes": [

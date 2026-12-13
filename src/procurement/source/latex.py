@@ -63,6 +63,14 @@ class UnresolvedLatexInput:
 
 
 @dataclass(frozen=True, slots=True)
+class NonUtf8LatexFile:
+    """One LaTeX file decoded with a legacy fallback encoding during inspection."""
+
+    path: str
+    fallback_encoding: str
+
+
+@dataclass(frozen=True, slots=True)
 class LatexSourceInspection:
     """Validated entrypoint, source closure, metadata, and tree identity."""
 
@@ -77,9 +85,10 @@ class LatexSourceInspection:
     embedded_metadata: EmbeddedLatexMetadata
     unresolved_inputs: tuple[UnresolvedLatexInput, ...] = ()
     duplicate_copies: tuple[DuplicateSourceCopy, ...] = ()
+    non_utf8_files: tuple[NonUtf8LatexFile, ...] = ()
 
 
-def _stable_read_text(entry: _TreeEntry, *, maximum: int) -> tuple[str, str]:
+def _stable_read_text(entry: _TreeEntry, *, maximum: int) -> tuple[str, str, str | None]:
     if entry.info.st_size > maximum:
         raise LatexSourceError(
             f"LaTeX input exceeds the {maximum}-byte read boundary: {entry.relative!r}"
@@ -113,13 +122,19 @@ def _stable_read_text(entry: _TreeEntry, *, maximum: int) -> tuple[str, str]:
         or not _same_path_generation(after, current)
     ):
         raise LatexSourceError(f"LaTeX input path changed: {entry.relative!r}")
+    fallback_encoding: str | None = None
     try:
         text = raw.decode("utf-8", "strict")
-    except UnicodeDecodeError as exc:
-        raise LatexSourceError(f"LaTeX source is not valid UTF-8: {entry.relative!r}") from exc
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("cp1252", "strict")
+            fallback_encoding = "cp1252"
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1", "strict")
+            fallback_encoding = "latin-1"
     if "\x00" in text:
         raise LatexSourceError(f"LaTeX source contains NUL: {entry.relative!r}")
-    return text, hashlib.sha256(raw).hexdigest()
+    return text, hashlib.sha256(raw).hexdigest(), fallback_encoding
 
 
 def _remove_line_comments(text: str) -> str:
@@ -209,18 +224,23 @@ def _resolve_inputs(
     expected_digests: dict[str, str],
     *,
     limits: ArchiveLimits,
-) -> tuple[str, dict[str, str], tuple[UnresolvedLatexInput, ...]]:
+) -> tuple[str, dict[str, str], tuple[UnresolvedLatexInput, ...], dict[str, str]]:
     by_path = {entry.relative: entry for entry in entries}
     digests: dict[str, str] = {}
+    non_utf8: dict[str, str] = {}
     active: set[str] = set()
     unresolved: list[UnresolvedLatexInput] = []
 
     def get_text(relative: str) -> str:
-        text, digest = _stable_read_text(by_path[relative], maximum=limits.max_tex_bytes)
+        text, digest, fallback_encoding = _stable_read_text(
+            by_path[relative], maximum=limits.max_tex_bytes
+        )
         prior = expected_digests.get(relative, digests.get(relative))
         if prior is not None and prior != digest:
             raise LatexSourceError(f"LaTeX input changed during inspection: {relative!r}")
         digests[relative] = digest
+        if fallback_encoding is not None:
+            non_utf8[relative] = fallback_encoding
         return text
 
     def pieces(relative: str, depth: int) -> Iterator[str]:
@@ -297,7 +317,7 @@ def _resolve_inputs(
             )
         total += len(encoded)
         output.append(piece)
-    return "".join(output), digests, tuple(unresolved)
+    return "".join(output), digests, tuple(unresolved), non_utf8
 
 
 def _unique_casefold_path(
@@ -566,11 +586,16 @@ class LatexSourceInspector:
             publication_root=publication_root,
         )
         decoded_digests: dict[str, str] = {}
+        non_utf8_map: dict[str, str] = {}
         document_class_candidates: list[str] = []
         for entry in entries:
             if entry.relative.casefold().endswith(".tex"):
-                text, digest = _stable_read_text(entry, maximum=self.limits.max_tex_bytes)
+                text, digest, fallback_encoding = _stable_read_text(
+                    entry, maximum=self.limits.max_tex_bytes
+                )
                 decoded_digests[entry.relative] = digest
+                if fallback_encoding is not None:
+                    non_utf8_map[entry.relative] = fallback_encoding
                 if _DOCUMENT_CLASS.search(_remove_line_comments(text)):
                     document_class_candidates.append(entry.relative)
         if not decoded_digests:
@@ -593,13 +618,14 @@ class LatexSourceInspector:
             duplicate_copies=duplicate_copies,
             conflicting_copies=conflicting_copies,
         )
-        resolved, input_digests, unresolved_inputs = _resolve_inputs(
+        resolved, input_digests, unresolved_inputs, input_non_utf8 = _resolve_inputs(
             entrypoint,
             entries,
             decoded_digests,
             limits=self.limits,
         )
         decoded_digests.update(input_digests)
+        non_utf8_map.update(input_non_utf8)
         if not _DOCUMENT_MARKER.search(resolved):
             raise LatexSourceError(
                 f"resolved LaTeX entrypoint has no document environment: {entrypoint!r}"
@@ -614,6 +640,10 @@ class LatexSourceInspector:
         controls = tuple(
             record for record in fingerprint.files if record.path.casefold() == "00readme.json"
         )
+        non_utf8_files = tuple(
+            NonUtf8LatexFile(path=path, fallback_encoding=enc)
+            for path, enc in sorted(non_utf8_map.items())
+        )
         return LatexSourceInspection(
             root_path=str(root),
             entrypoint=entrypoint,
@@ -626,6 +656,7 @@ class LatexSourceInspector:
             embedded_metadata=_embedded_metadata(resolved),
             unresolved_inputs=unresolved_inputs,
             duplicate_copies=duplicate_copies,
+            non_utf8_files=non_utf8_files,
         )
 
 
@@ -645,6 +676,7 @@ __all__ = [
     "EmbeddedLatexMetadata",
     "LatexSourceInspection",
     "LatexSourceInspector",
+    "NonUtf8LatexFile",
     "UnresolvedLatexInput",
     "inspect_latex_source_tree",
 ]

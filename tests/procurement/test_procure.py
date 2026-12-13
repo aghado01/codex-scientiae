@@ -34,11 +34,11 @@ def artifact() -> ArtifactReference:
     return ArtifactReference(provider="arxiv", identifier=SLUG, provider_roles=ROLES)
 
 
-def acquisition_result(*, with_source: bool = True) -> AcquisitionResult:
-    forms = ()
-    outcomes = (
-        AcquisitionOutcome(kind="pdf", status="unavailable", error="no pdf"),
-    )
+def acquisition_result(
+    *, with_source: bool = True, with_pdf: bool = False
+) -> AcquisitionResult:
+    forms = []
+    outcomes = []
     if with_source:
         source = AcquiredArtifact(
             kind="source",
@@ -50,21 +50,44 @@ def acquisition_result(*, with_source: bool = True) -> AcquisitionResult:
             candidate_id="arxiv-export-eprint",
             fetched_at=NOW,
         )
-        forms = (source,)
-        outcomes = (
-            AcquisitionOutcome(kind="source", status="acquired", path=source.path),
-            AcquisitionOutcome(kind="pdf", status="unavailable", error="no pdf"),
+        forms.append(source)
+        outcomes.append(
+            AcquisitionOutcome(kind="source", status="acquired", path=source.path)
         )
+    if with_pdf:
+        pdf = AcquiredArtifact(
+            kind="pdf",
+            path=f"{SLUG}.pdf",
+            format="application/pdf",
+            bytes=8,
+            sha256="c" * 64,
+            origin_url=f"https://arxiv.org/pdf/{SLUG}",
+            candidate_id="arxiv-pdf",
+            fetched_at=NOW,
+        )
+        forms.append(pdf)
+        outcomes.append(
+            AcquisitionOutcome(kind="pdf", status="acquired", path=pdf.path)
+        )
+    elif not with_source:
+        outcomes.append(
+            AcquisitionOutcome(kind="pdf", status="unavailable", error="no pdf")
+        )
+    else:
+        outcomes.append(
+            AcquisitionOutcome(kind="pdf", status="unavailable", error="no pdf")
+        )
+    has_forms = bool(forms)
     manifest = (
-        AcquisitionManifest(slug=SLUG, artifact=artifact(), forms=forms)
-        if with_source
+        AcquisitionManifest(slug=SLUG, artifact=artifact(), forms=tuple(forms))
+        if has_forms
         else None
     )
     return AcquisitionResult(
         staging_directory=f"D:/catalog/{SLUG}",
-        manifest_path=f"D:/catalog/{SLUG}/acquisition.json" if with_source else None,
+        manifest_path=f"D:/catalog/{SLUG}/acquisition.json" if has_forms else None,
         manifest=manifest,
-        outcomes=outcomes,
+        outcomes=tuple(outcomes),
     )
 
 
@@ -139,25 +162,28 @@ class TestProcureService(unittest.TestCase):
         self.assertEqual(result.materialization.status, "deposited")
         self.assertEqual(result.acquisition.manifest.slug, SLUG)
 
-    def test_refuses_procure_without_a_source_artifact(self) -> None:
-        with self.assertRaisesRegex(ProcureError, "source artifact"):
-            asyncio.run(
-                ProcureService(
-                    RecordingAcquisition(acquisition_result()),
-                    RecordingMaterialization(),
-                ).procure(  # type: ignore[arg-type]
-                    ProcureRequest(
-                        provider="arxiv",
-                        identifier=SLUG,
-                        catalog="inventory",
-                        artifacts=("pdf",),
-                    )
+    def test_allows_pdf_only_procure_without_a_source_artifact(self) -> None:
+        acquisition = RecordingAcquisition(
+            acquisition_result(with_source=False, with_pdf=True)
+        )
+        materialization = RecordingMaterialization()
+        result = asyncio.run(
+            ProcureService(acquisition, materialization).procure(  # type: ignore[arg-type]
+                ProcureRequest(
+                    provider="arxiv",
+                    identifier=SLUG,
+                    catalog="inventory",
+                    artifacts=("pdf",),
                 )
             )
+        )
+        self.assertEqual(acquisition.requests[0].artifacts, ("pdf",))
+        self.assertEqual(materialization.requests[0].acquisition_slug, SLUG)
+        self.assertEqual(result.materialization.status, "deposited")
 
-    def test_does_not_materialize_when_source_was_not_receipted(self) -> None:
+    def test_does_not_materialize_when_no_artifact_form_was_receipted(self) -> None:
         materialization = RecordingMaterialization()
-        with self.assertRaisesRegex(ProcureError, "did not receipt a source form"):
+        with self.assertRaisesRegex(ProcureError, "did not receipt any artifact form"):
             asyncio.run(
                 ProcureService(
                     RecordingAcquisition(acquisition_result(with_source=False)),

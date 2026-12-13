@@ -24,8 +24,8 @@ class ProcureService:
     async def procure(self, request: ProcureRequest) -> ProcureResult:
         """Acquire receipted bytes, then materialize the same destination leaf."""
 
-        if "source" not in request.artifacts:
-            raise ProcureError("procure requires a source artifact")
+        if not request.artifacts:
+            raise ProcureError("procure requires at least one artifact")
         acquired = await self._acquisition.acquire(
             ArtifactAcquisitionRequest(
                 provider=request.provider,
@@ -35,9 +35,9 @@ class ProcureService:
             )
         )
         manifest = acquired.manifest
-        if manifest is None or all(form.kind != "source" for form in manifest.forms):
+        if manifest is None or not manifest.forms:
             raise ProcureError(
-                "procure did not receipt a source form at "
+                "procure did not receipt any artifact form at "
                 f"{request.catalog!r}; materialization was not attempted"
             )
         materialized = await self._materialization.materialize(

@@ -72,12 +72,6 @@ class BatchProcureRequest(DomainModel):
     def _deduplicate_artifacts(cls, value: object) -> tuple[str, ...]:
         return _unique_text(value, label="artifacts")
 
-    @model_validator(mode="after")
-    def _require_source_artifact(self) -> "BatchProcureRequest":
-        if "source" not in self.artifacts:
-            raise ValueError("batch procure requires 'source' in artifacts")
-        return self
-
 
 class BatchArtifactOutcome(DomainModel):
     """Compact per-form acquisition outcome recorded on a deposited batch item."""

@@ -55,8 +55,8 @@ class DepositResult:
 
     status: str
     article_path: str
-    archive_path: str
-    source_path: str
+    archive_path: Optional[str]
+    source_path: Optional[str]
     article: Dict[str, Any]
 
     @property
@@ -110,7 +110,8 @@ class _FileWitness:
 
 
 _ARCHIVE_KINDS = frozenset(("tar+gzip", "single-tex+gzip"))
-_PUBLICATIONS = frozenset(("published-new-tree", "recovered-existing-tree"))
+_PUBLICATIONS = frozenset(("published-new-tree", "recovered-existing-tree", "published-forms"))
+_VALIDATION_STATUSES = frozenset(("valid", "partial"))
 _INVALID_PORTABLE_LEAF = frozenset('<>:"/\\|?*')
 _WINDOWS_RESERVED_LEAVES = frozenset(
     ("CON", "PRN", "AUX", "NUL")
@@ -549,21 +550,23 @@ def _read_object_with_bytes(
     return value, raw, witness
 
 
-def _validate_findings(value: Mapping[str, Any]) -> Dict[str, Any]:
+def _validate_findings(value: Mapping[str, Any], *, require_declarations: bool = True) -> Dict[str, Any]:
     if not isinstance(value, Mapping):
         raise DepositError("findings must be one mapping")
     findings = dict(value)
-    required = {"checks", "declarations", "package_control_files"}
+    allowed = {"checks", "declarations", "package_control_files"}
+    required = {"checks", "declarations", "package_control_files"} if require_declarations else {"checks"}
     actual = set(findings)
-    if actual != required:
-        missing = sorted(required - actual)
-        unexpected = sorted(actual - required)
+    missing = sorted(required - actual)
+    unexpected = sorted(actual - allowed)
+    if missing or unexpected:
         detail = []
         if missing:
             detail.append(f"missing {missing}")
         if unexpected:
             detail.append(f"unexpected {unexpected}")
         raise DepositError("findings fields are invalid: " + "; ".join(detail))
+    findings.setdefault("package_control_files", [])
     return copy.deepcopy(findings)
 
 
@@ -640,16 +643,16 @@ def _assemble_article(
     kind: ArticleManifest,
     publication_root: PinnedPublicationRoot,
     slug: str,
-    archive: str,
-    archive_full: str,
-    archive_sha256: str,
-    archive_kind: str,
-    tree: str,
-    tree_sha256: str,
-    files: int,
-    tex_files: int,
-    entrypoint: str,
-    entrypoint_selection: str,
+    archive: Optional[str],
+    archive_full: Optional[str],
+    archive_sha256: Optional[str],
+    archive_kind: Optional[str],
+    tree: Optional[str],
+    tree_sha256: Optional[str],
+    files: Optional[int],
+    tex_files: Optional[int],
+    entrypoint: Optional[str],
+    entrypoint_selection: Optional[str],
     publication: str,
     findings: Dict[str, Any],
     provider_json: Optional[str],
@@ -661,6 +664,7 @@ def _assemble_article(
     pdf_full: Optional[str],
     html: Optional[str] = None,
     html_full: Optional[str] = None,
+    validation_status: str = "valid",
 ) -> Tuple[Dict[str, Any], Tuple[_FileWitness, ...]]:
     witnesses: List[_FileWitness] = []
     provider = None
@@ -691,31 +695,34 @@ def _assemble_article(
         )
         witnesses.append(metadata_witness)
 
-    archive_record = _file_record(
-        path=archive,
-        full_path=archive_full,
-        publication_root=publication_root,
-        role="latex-source-archive",
-        media_type="application/gzip",
-        witnesses=witnesses,
-        extra={"archive_kind": archive_kind},
-    )
-    if archive_record["sha256"] != archive_sha256:
-        raise DepositConflict(
-            "published source archive does not match its expansion-time sha256"
+    source_forms: List[Dict[str, Any]] = []
+    has_latex = archive is not None and archive_full is not None and tree is not None
+    if has_latex:
+        archive_record = _file_record(
+            path=archive,
+            full_path=archive_full,
+            publication_root=publication_root,
+            role="latex-source-archive",
+            media_type="application/gzip",
+            witnesses=witnesses,
+            extra={"archive_kind": archive_kind},
         )
-    tree_record = {
-        "role": "latex-source-tree",
-        "path": tree,
-        "format": "application/x-latex-source-tree",
-        "derived_from": archive,
-        "entrypoint": entrypoint,
-        "entrypoint_selection": entrypoint_selection,
-        "files": files,
-        "tex_files": tex_files,
-        "sha256": tree_sha256,
-    }
-    source_forms = [archive_record, tree_record]
+        if archive_record["sha256"] != archive_sha256:
+            raise DepositConflict(
+                "published source archive does not match its expansion-time sha256"
+            )
+        tree_record = {
+            "role": "latex-source-tree",
+            "path": tree,
+            "format": "application/x-latex-source-tree",
+            "derived_from": archive,
+            "entrypoint": entrypoint,
+            "entrypoint_selection": entrypoint_selection,
+            "files": files,
+            "tex_files": tex_files,
+            "sha256": tree_sha256,
+        }
+        source_forms.extend([archive_record, tree_record])
     if pdf is not None and pdf_full is not None:
         source_forms.append(
             _file_record(
@@ -786,13 +793,14 @@ def _assemble_article(
     )
     evidence: Dict[str, Any] = {
         "provider_metadata": provider_evidence,
-        "latex_source": {
+        "package_control_files": copy.deepcopy(findings["package_control_files"]),
+    }
+    if has_latex:
+        evidence["latex_source"] = {
             "entrypoint": entrypoint,
             "selection": entrypoint_selection,
             "declarations": copy.deepcopy(findings["declarations"]),
-        },
-        "package_control_files": copy.deepcopy(findings["package_control_files"]),
-    }
+        }
     if metadata_resolution is not None:
         evidence["metadata_resolution"] = metadata_resolution
 
@@ -803,7 +811,7 @@ def _assemble_article(
         "evidence": evidence,
         "source_forms": source_forms,
         "validation": {
-            "status": "valid",
+            "status": validation_status,
             "validated_utc": timestamp,
             "publication": publication,
             "checks": copy.deepcopy(findings["checks"]),
@@ -924,19 +932,19 @@ def _rollback_created_article(
 def _publish_article_transaction(
     *,
     publication_root: PinnedPublicationRoot,
-    tree_root: PinnedPublicationRoot,
+    tree_root: Optional[PinnedPublicationRoot],
     slug: str,
-    archive: str,
-    archive_full: str,
-    archive_sha256: str,
-    archive_kind: str,
-    tree: str,
-    tree_full: str,
-    tree_sha256: str,
-    files: int,
-    tex_files: int,
-    entrypoint: str,
-    entrypoint_selection: str,
+    archive: Optional[str],
+    archive_full: Optional[str],
+    archive_sha256: Optional[str],
+    archive_kind: Optional[str],
+    tree: Optional[str],
+    tree_full: Optional[str],
+    tree_sha256: Optional[str],
+    files: Optional[int],
+    tex_files: Optional[int],
+    entrypoint: Optional[str],
+    entrypoint_selection: Optional[str],
     publication: str,
     findings: Mapping[str, Any],
     provider_json: Optional[str],
@@ -950,6 +958,7 @@ def _publish_article_transaction(
     html_full: Optional[str] = None,
     lock_timeout: float,
     overwrite: bool = False,
+    validation_status: str = "valid",
 ) -> DepositResult:
     kind = ArticleManifest(
         target_dir=publication_root.path,
@@ -957,6 +966,7 @@ def _publish_article_transaction(
     )
     article_path = kind.get_output_path()
     lease = FileLock(publication_root.lock_path(article_path), timeout=lock_timeout)
+    has_latex = tree_root is not None and tree_full is not None and tree_sha256 is not None and files is not None and tex_files is not None
     try:
         lease.acquire()
     except Timeout as exc:
@@ -964,7 +974,7 @@ def _publish_article_transaction(
             f"could not acquire the article write lease within {lock_timeout}s: '{article_path}'"
         ) from exc
     try:
-        validated_findings = _validate_findings(findings)
+        validated_findings = _validate_findings(findings, require_declarations=has_latex)
         candidate, source_witnesses = _assemble_article(
             kind=kind,
             publication_root=publication_root,
@@ -990,17 +1000,20 @@ def _publish_article_transaction(
             pdf_full=pdf_full,
             html=html,
             html_full=html_full,
+            validation_status=validation_status,
         )
-        _assert_tree_snapshot(
-            tree_full,
-            expected_sha256=tree_sha256,
-            expected_files=files,
-            expected_tex_files=tex_files,
-            publication_root=tree_root,
-        )
+        if has_latex:
+            _assert_tree_snapshot(
+                tree_full,
+                expected_sha256=tree_sha256,
+                expected_files=files,
+                expected_tex_files=tex_files,
+                publication_root=tree_root,
+            )
         _assert_file_witnesses(source_witnesses, publication_root)
         publication_root.assert_current()
-        tree_root.assert_current()
+        if tree_root is not None:
+            tree_root.assert_current()
         created_here = False
         if publication_root.lexists(article_path):
             if overwrite:
@@ -1033,15 +1046,17 @@ def _publish_article_transaction(
                 status = "already-deposited"
         try:
             _assert_file_witnesses(source_witnesses, publication_root)
-            _assert_tree_snapshot(
-                tree_full,
-                expected_sha256=tree_sha256,
-                expected_files=files,
-                expected_tex_files=tex_files,
-                publication_root=tree_root,
-            )
+            if has_latex:
+                _assert_tree_snapshot(
+                    tree_full,
+                    expected_sha256=tree_sha256,
+                    expected_files=files,
+                    expected_tex_files=tex_files,
+                    publication_root=tree_root,
+                )
             publication_root.assert_current()
-            tree_root.assert_current()
+            if tree_root is not None:
+                tree_root.assert_current()
         except BaseException:
             if created_here:
                 _rollback_created_article(
@@ -1068,16 +1083,16 @@ def _deposit_article_pinned(
     publication_root: PinnedPublicationRoot,
     directory_leaf: str,
     slug: str,
-    archive: str,
-    archive_sha256: str,
-    archive_kind: str,
-    tree: str,
-    tree_sha256: str,
-    files: int,
-    tex_files: int,
-    entrypoint: str,
-    entrypoint_selection: str,
-    publication: str,
+    archive: Optional[str] = None,
+    archive_sha256: Optional[str] = None,
+    archive_kind: Optional[str] = None,
+    tree: Optional[str] = None,
+    tree_sha256: Optional[str] = None,
+    files: Optional[int] = None,
+    tex_files: Optional[int] = None,
+    entrypoint: Optional[str] = None,
+    entrypoint_selection: Optional[str] = None,
+    publication: str = "published-forms",
     findings: Mapping[str, Any],
     provider_json: Optional[str] = None,
     metadata_json: Optional[str] = None,
@@ -1086,58 +1101,92 @@ def _deposit_article_pinned(
     html: Optional[str] = None,
     lock_timeout: float = 60.0,
     overwrite: bool = False,
+    validation_status: str = "valid",
 ) -> DepositResult:
     """Create or validate one article within an already retained document generation."""
 
     publication_root.assert_current()
     slug = _validate_slug(slug, directory_leaf=directory_leaf)
-    if archive_kind not in _ARCHIVE_KINDS:
-        raise DepositError(
-            f"archive_kind must be one of {sorted(_ARCHIVE_KINDS)}, got {archive_kind!r}"
-        )
     if publication not in _PUBLICATIONS:
         raise DepositError(
             f"publication must be one of {sorted(_PUBLICATIONS)}, got {publication!r}"
         )
-    for label, digest in (
-        ("archive_sha256", archive_sha256),
-        ("tree_sha256", tree_sha256),
-    ):
-        if not isinstance(digest, str) or len(digest) != 64 or any(
-            char not in "0123456789abcdef" for char in digest
-        ):
-            raise DepositError(f"{label} must be 64 lowercase hexadecimal characters")
-    if isinstance(files, bool) or not isinstance(files, int) or files < 1:
-        raise DepositError("files must be an integer greater than zero")
-    if isinstance(tex_files, bool) or not isinstance(tex_files, int) or tex_files < 1:
-        raise DepositError("tex_files must be an integer greater than zero")
-    if tex_files > files:
-        raise DepositError("tex_files cannot exceed files")
-    if not isinstance(entrypoint_selection, str) or not entrypoint_selection:
-        raise DepositError("entrypoint_selection must be a non-empty string")
+    if validation_status not in _VALIDATION_STATUSES:
+        raise DepositError(
+            f"validation_status must be one of {sorted(_VALIDATION_STATUSES)}, got {validation_status!r}"
+        )
 
-    archive, archive_full = _resolve_relative(
-        publication_root,
-        archive,
-        label="archive",
-        kind="file",
+    latex_fields = (
+        ("archive", archive),
+        ("archive_sha256", archive_sha256),
+        ("archive_kind", archive_kind),
+        ("tree", tree),
+        ("tree_sha256", tree_sha256),
+        ("files", files),
+        ("tex_files", tex_files),
+        ("entrypoint", entrypoint),
+        ("entrypoint_selection", entrypoint_selection),
     )
-    tree, tree_full = _resolve_relative(
-        publication_root,
-        tree,
-        label="tree",
-        kind="directory",
-    )
-    allowed_archives = source_archive_names(slug)
-    if archive not in allowed_archives:
+    present_latex = [name for name, val in latex_fields if val is not None]
+    if present_latex and len(present_latex) != len(latex_fields):
+        missing_latex = [name for name, val in latex_fields if val is None]
         raise DepositError(
-            "archive must use a canonical deposit path "
-            f"{allowed_archives[0]!r} or {allowed_archives[1]!r}, got {archive!r}"
+            "LaTeX deposit arguments must be provided together; missing: "
+            + ", ".join(missing_latex)
         )
-    if tree != f"{slug}-tex":
+    has_latex = bool(present_latex)
+    if not has_latex and pdf is None and html is None:
         raise DepositError(
-            f"tree must use the canonical deposit path {slug + '-tex'!r}, got {tree!r}"
+            "deposit requires at least one source form (LaTeX archive/tree, PDF, or HTML)"
         )
+
+    archive_full: Optional[str] = None
+    tree_full: Optional[str] = None
+    if has_latex:
+        if archive_kind not in _ARCHIVE_KINDS:
+            raise DepositError(
+                f"archive_kind must be one of {sorted(_ARCHIVE_KINDS)}, got {archive_kind!r}"
+            )
+        for label, digest in (
+            ("archive_sha256", archive_sha256),
+            ("tree_sha256", tree_sha256),
+        ):
+            if not isinstance(digest, str) or len(digest) != 64 or any(
+                char not in "0123456789abcdef" for char in digest
+            ):
+                raise DepositError(f"{label} must be 64 lowercase hexadecimal characters")
+        if isinstance(files, bool) or not isinstance(files, int) or files < 1:
+            raise DepositError("files must be an integer greater than zero")
+        if isinstance(tex_files, bool) or not isinstance(tex_files, int) or tex_files < 1:
+            raise DepositError("tex_files must be an integer greater than zero")
+        if tex_files > files:
+            raise DepositError("tex_files cannot exceed files")
+        if not isinstance(entrypoint_selection, str) or not entrypoint_selection:
+            raise DepositError("entrypoint_selection must be a non-empty string")
+
+        archive, archive_full = _resolve_relative(
+            publication_root,
+            archive,
+            label="archive",
+            kind="file",
+        )
+        tree, tree_full = _resolve_relative(
+            publication_root,
+            tree,
+            label="tree",
+            kind="directory",
+        )
+        allowed_archives = source_archive_names(slug)
+        if archive not in allowed_archives:
+            raise DepositError(
+                "archive must use a canonical deposit path "
+                f"{allowed_archives[0]!r} or {allowed_archives[1]!r}, got {archive!r}"
+            )
+        if tree != f"{slug}-tex":
+            raise DepositError(
+                f"tree must use the canonical deposit path {slug + '-tex'!r}, got {tree!r}"
+            )
+
     if provider_json is not None and metadata_json is not None:
         raise DepositError("provider_json and metadata_json are mutually exclusive")
     if metadata_json is not None and metadata_extension is None:
@@ -1182,58 +1231,92 @@ def _deposit_article_pinned(
                 f"html must use the canonical deposit path {slug + '-html'!r}, got {html!r}"
             )
 
-    with publication_root.pin_descendant(tree) as tree_root:
-        entrypoint, _ = _resolve_relative(
-            tree_root,
-            entrypoint,
-            label="entrypoint",
-            kind="file",
-        )
-        return _publish_article_transaction(
-            publication_root=publication_root,
-            tree_root=tree_root,
-            slug=slug,
-            archive=archive,
-            archive_full=archive_full,
-            archive_sha256=archive_sha256,
-            archive_kind=archive_kind,
-            tree=tree,
-            tree_full=tree_full,
-            tree_sha256=tree_sha256,
-            files=files,
-            tex_files=tex_files,
-            entrypoint=entrypoint,
-            entrypoint_selection=entrypoint_selection,
-            publication=publication,
-            findings=findings,
-            provider_json=provider_json,
-            provider_full=provider_full,
-            metadata_json=metadata_json,
-            metadata_full=metadata_full,
-            metadata_extension=metadata_extension,
-            pdf=pdf,
-            pdf_full=pdf_full,
-            html=html,
-            html_full=html_full,
-            lock_timeout=lock_timeout,
-            overwrite=overwrite,
-        )
+    if has_latex:
+        assert tree is not None and entrypoint is not None
+        with publication_root.pin_descendant(tree) as tree_root:
+            entrypoint, _ = _resolve_relative(
+                tree_root,
+                entrypoint,
+                label="entrypoint",
+                kind="file",
+            )
+            return _publish_article_transaction(
+                publication_root=publication_root,
+                tree_root=tree_root,
+                slug=slug,
+                archive=archive,
+                archive_full=archive_full,
+                archive_sha256=archive_sha256,
+                archive_kind=archive_kind,
+                tree=tree,
+                tree_full=tree_full,
+                tree_sha256=tree_sha256,
+                files=files,
+                tex_files=tex_files,
+                entrypoint=entrypoint,
+                entrypoint_selection=entrypoint_selection,
+                publication=publication,
+                findings=findings,
+                provider_json=provider_json,
+                provider_full=provider_full,
+                metadata_json=metadata_json,
+                metadata_full=metadata_full,
+                metadata_extension=metadata_extension,
+                pdf=pdf,
+                pdf_full=pdf_full,
+                html=html,
+                html_full=html_full,
+                lock_timeout=lock_timeout,
+                overwrite=overwrite,
+                validation_status=validation_status,
+            )
+
+    return _publish_article_transaction(
+        publication_root=publication_root,
+        tree_root=None,
+        slug=slug,
+        archive=None,
+        archive_full=None,
+        archive_sha256=None,
+        archive_kind=None,
+        tree=None,
+        tree_full=None,
+        tree_sha256=None,
+        files=None,
+        tex_files=None,
+        entrypoint=None,
+        entrypoint_selection=None,
+        publication=publication,
+        findings=findings,
+        provider_json=provider_json,
+        provider_full=provider_full,
+        metadata_json=metadata_json,
+        metadata_full=metadata_full,
+        metadata_extension=metadata_extension,
+        pdf=pdf,
+        pdf_full=pdf_full,
+        html=html,
+        html_full=html_full,
+        lock_timeout=lock_timeout,
+        overwrite=overwrite,
+        validation_status=validation_status,
+    )
 
 
 def deposit_article(
     *,
     document_dir: str,
     slug: str,
-    archive: str,
-    archive_sha256: str,
-    archive_kind: str,
-    tree: str,
-    tree_sha256: str,
-    files: int,
-    tex_files: int,
-    entrypoint: str,
-    entrypoint_selection: str,
-    publication: str,
+    archive: Optional[str] = None,
+    archive_sha256: Optional[str] = None,
+    archive_kind: Optional[str] = None,
+    tree: Optional[str] = None,
+    tree_sha256: Optional[str] = None,
+    files: Optional[int] = None,
+    tex_files: Optional[int] = None,
+    entrypoint: Optional[str] = None,
+    entrypoint_selection: Optional[str] = None,
+    publication: str = "published-forms",
     findings: Mapping[str, Any],
     provider_json: Optional[str] = None,
     metadata_json: Optional[str] = None,
@@ -1243,14 +1326,14 @@ def deposit_article(
     lock_timeout: float = 60.0,
     publication_root: PinnedPublicationRoot | None = None,
     overwrite: bool = False,
+    validation_status: str = "valid",
 ) -> DepositResult:
-    """Create or validate one source-ready ``article.json`` deposit.
+    """Create or validate one ``article.json`` deposit from any valid form set.
 
-    The archive, source tree, evidence inputs, and sentinel are read or published through one
-    retained document generation. A caller may supply its active document pin; standalone callers
-    receive an operation-scoped pin. The source tree is retained independently through both
-    fingerprint passes and sentinel publication. ``overwrite=True`` rebuilds an existing sentinel
-    from current evidence and preserves ``initialized_utc``.
+    Accepts LaTeX archive+tree, PDF, HTML, or any combination thereof. When LaTeX is supplied,
+    the archive, source tree, evidence inputs, and sentinel are read or published through one
+    retained document generation. ``overwrite=True`` rebuilds an existing sentinel from current
+    evidence and preserves ``initialized_utc``.
     """
 
     try:
@@ -1280,6 +1363,7 @@ def deposit_article(
                 html=html,
                 lock_timeout=lock_timeout,
                 overwrite=overwrite,
+                validation_status=validation_status,
             )
     except (DepositError, TimeoutError):
         raise

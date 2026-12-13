@@ -27,8 +27,6 @@ def _parse_artifacts(raw: str) -> tuple[ArtifactKind, ...]:
     invalid = [part for part in parts if part not in _VALID_ARTIFACTS]
     if invalid:
         raise ValueError(f"unsupported artifact kind(s): {', '.join(invalid)}")
-    if "source" not in parts:
-        raise ValueError("procure batch requires 'source' in --artifacts")
     return tuple(parts)  # type: ignore[return-value]
 
 

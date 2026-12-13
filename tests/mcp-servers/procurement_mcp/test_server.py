@@ -686,7 +686,7 @@ class TestProcurementMcp(unittest.TestCase):
                     )
                     self.assertEqual(
                         set(union_schema["discriminator"]["mapping"]),
-                        {"artifact-identity", "explicit-doi", "omit"},
+                        {"artifact-identity", "explicit-doi", "omit", "best-effort"},
                     )
                     self.assertIn(
                         "[Tt][Ee][Xx]",

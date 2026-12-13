@@ -55,20 +55,34 @@ def build_source_findings(
                 "archive_kind": extraction.archive_kind,
             }
         )
-    checks.extend(
-        (
+    checks.append(
+        {
+            "name": "no-links-or-reparse-points",
+            "outcome": "passed",
+            "files": inspection.file_count,
+        }
+    )
+    if inspection.non_utf8_files:
+        checks.append(
             {
-                "name": "no-links-or-reparse-points",
-                "outcome": "passed",
-                "files": inspection.file_count,
-            },
+                "name": "tex-valid-utf8",
+                "outcome": "waived",
+                "reason": "non-UTF-8 LaTeX files decoded with fallback encoding during inspection",
+                "tex_files": inspection.tex_file_count,
+                "non_utf8_files": [
+                    {"path": item.path, "fallback_encoding": item.fallback_encoding}
+                    for item in inspection.non_utf8_files
+                ],
+            }
+        )
+    else:
+        checks.append(
             {
                 "name": "tex-valid-utf8",
                 "outcome": "passed",
                 "tex_files": inspection.tex_file_count,
-            },
+            }
         )
-    )
     if inspection.entrypoint_selection == "explicit":
         checks.append(
             {
@@ -154,4 +168,39 @@ def build_source_findings(
     }
 
 
-__all__ = ["build_source_findings"]
+def build_form_findings(
+    *,
+    has_pdf: bool,
+    has_html: bool,
+    latex_error: str | None = None,
+) -> dict[str, Any]:
+    """Build probe-ledger findings for non-LaTeX or LaTeX-fallback article deposits."""
+
+    checks: list[dict[str, Any]] = []
+    if has_pdf:
+        checks.append({"name": "pdf-receipt-verified", "outcome": "passed"})
+    if has_html:
+        checks.append({"name": "html-tree-verified", "outcome": "passed"})
+    if latex_error is not None:
+        checks.append(
+            {
+                "name": "latex-source-materialization",
+                "outcome": "failed",
+                "reason": latex_error,
+            }
+        )
+    if not checks:
+        checks.append(
+            {
+                "name": "source-forms-present",
+                "outcome": "not-applicable",
+                "reason": "no form-specific probes recorded",
+            }
+        )
+    return {
+        "checks": checks,
+        "package_control_files": [],
+    }
+
+
+__all__ = ["build_form_findings", "build_source_findings"]

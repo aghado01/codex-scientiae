@@ -203,8 +203,11 @@ class _FakeProcure:
 class TestBatchCli(unittest.TestCase):
     def test_parse_artifacts_and_load_identifiers(self) -> None:
         self.assertEqual(_parse_artifacts("source, pdf"), ("source", "pdf"))
+        self.assertEqual(_parse_artifacts("pdf,html"), ("pdf", "html"))
         with self.assertRaises(ValueError):
-            _parse_artifacts("pdf,html")
+            _parse_artifacts("unknown")
+        with self.assertRaises(ValueError):
+            _parse_artifacts("")
         with tempfile.TemporaryDirectory() as root:
             list_file = Path(root) / "ids.txt"
             list_file.write_text("# comment\n\n2401.00001v1\n2401.00002v1\n", encoding="utf-8")
