@@ -58,17 +58,21 @@ from .inspect import (
 )
 from .schemas import IDENTITY_KEYWORD, SchemaCatalog, get_schema_catalog
 from .kinds import (
+    INVENTORY_ENTRY_SCHEMA_ID,
     MAX_ARTICLE_MANIFEST_BYTES,
     ArticleManifest,
     ArticleMetadataContribution,
     ArticleMetadataExtension,
     BaseStore,
+    CurationRegistry,
     DuplicateEntry,
     InventoryRegistry,
     KindCatalog,
     Registry,
     SchemaRegistry,
     StoreWriter,
+    project_article_to_inventory_entry,
+    relocate_inventory_entry,
 )
 from .paths import RepoPaths, find_repository_root
 from .deposit import DepositConflict, DepositError, DepositResult, deposit_article
@@ -137,7 +141,11 @@ __all__ = [
     "ArticleManifest",
     "ArticleMetadataContribution",
     "ArticleMetadataExtension",
+    "CurationRegistry",
+    "INVENTORY_ENTRY_SCHEMA_ID",
     "InventoryRegistry",
+    "project_article_to_inventory_entry",
+    "relocate_inventory_entry",
     "SchemaRegistry",
     # article deposits
     "DepositError",

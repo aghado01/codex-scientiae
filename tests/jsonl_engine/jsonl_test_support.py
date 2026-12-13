@@ -62,3 +62,14 @@ def article(slug: str = "1105.4224v1") -> dict:
             ],
         },
     }
+
+
+def inventory_entry(slug: str = "1105.4224v1", *, address: str | None = None) -> dict:
+    """Return a minimal shelf-addressed object satisfying ``codex-scientiae/inventory-entry/0.1``."""
+    from jsonl_engine.kinds.inventory import project_article_to_inventory_entry
+
+    return project_article_to_inventory_entry(
+        article(slug),
+        address=address or slug,
+        prefix=slug,
+    )

@@ -554,7 +554,7 @@ def _validate_findings(value: Mapping[str, Any], *, require_declarations: bool =
     if not isinstance(value, Mapping):
         raise DepositError("findings must be one mapping")
     findings = dict(value)
-    allowed = {"checks", "declarations", "package_control_files"}
+    allowed = {"checks", "declarations", "package_control_files", "attempted_forms"}
     required = {"checks", "declarations", "package_control_files"} if require_declarations else {"checks"}
     actual = set(findings)
     missing = sorted(required - actual)
@@ -804,18 +804,21 @@ def _assemble_article(
     if metadata_resolution is not None:
         evidence["metadata_resolution"] = metadata_resolution
 
+    validation: Dict[str, Any] = {
+        "status": validation_status,
+        "validated_utc": timestamp,
+        "publication": publication,
+        "checks": copy.deepcopy(findings["checks"]),
+    }
+    if findings.get("attempted_forms"):
+        validation["attempted_forms"] = copy.deepcopy(findings["attempted_forms"])
     values: Dict[str, Any] = {
         "slug": slug,
         "initialized_utc": timestamp,
         **bibliographic,
         "evidence": evidence,
         "source_forms": source_forms,
-        "validation": {
-            "status": validation_status,
-            "validated_utc": timestamp,
-            "publication": publication,
-            "checks": copy.deepcopy(findings["checks"]),
-        },
+        "validation": validation,
     }
     return kind.validate_record(kind.mint(values)), tuple(witnesses)
 

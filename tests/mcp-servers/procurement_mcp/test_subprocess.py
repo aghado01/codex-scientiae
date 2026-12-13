@@ -183,9 +183,9 @@ def test_locked_uv_launches_from_unrelated_cwd_and_closes_process_tree(
                 read_timeout_seconds=15,
             ) as client:
                 result = await client.list_tools()
-                assert len(result.tools) == 21
-                assert result.tools[0].name == "discover_search"
-                assert result.tools[-1].name == "list_procurement_providers"
+                assert len(result.tools) == 19
+                assert result.tools[0].name == "query_search"
+                assert result.tools[-1].name == "batch_cancel"
                 assert len(captured) == 1
                 supervisor = captured[0]
                 deadline = asyncio.get_running_loop().time() + 5
@@ -243,7 +243,7 @@ def test_project_local_registration_launches_from_repository_root() -> None:
                 read_timeout_seconds=15,
             ) as client:
                 result = await client.list_tools()
-                assert len(result.tools) == 21
+                assert len(result.tools) == 19
                 assert len(captured) == 1
         return captured[0]
 

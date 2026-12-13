@@ -13,12 +13,16 @@ from __future__ import annotations
 import copy
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Literal, Sequence
 
 from .kinds.article import MAX_ARTICLE_MANIFEST_BYTES
-from .kinds.inventory import InventoryRegistry
+from .kinds.inventory import (
+    InventoryRegistry,
+    project_article_to_inventory_entry,
+    relocate_inventory_entry,
+)
 from .kinds.registry import DuplicateEntry
 from .publication import PinnedPublicationRoot
 from .reader import JsonlStore, loads
@@ -26,7 +30,10 @@ from .reader import JsonlStore, loads
 MAX_ARTICLE_PATHS_BYTES = 4 * 1024 * 1024
 MAX_CHILD_INVENTORY_BYTES = 64 * 1024 * 1024
 MAX_CATALOG_CHILDREN = 100_000
+MAX_HEADER_LINE_BYTES = 64 * 1024
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+InventoryOwnership = Literal["absent", "inventory", "foreign"]
 
 
 class InventoryCatalogError(ValueError):
@@ -39,15 +46,48 @@ class InventoryCatalogResult:
     inventory_path: str
     article_count: int
     slugs: List[str]
+    addresses: List[str] = field(default_factory=list)
+    skipped_foreign: List[str] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
         # Prefer article_count over count: PowerShell ETS Count shadows a NoteProperty named count.
-        return {
+        data: Dict[str, Any] = {
             "catalog_dir": self.catalog_dir,
             "inventory_path": self.inventory_path,
             "article_count": self.article_count,
             "slugs": list(self.slugs),
         }
+        if self.addresses:
+            data["addresses"] = list(self.addresses)
+        if self.skipped_foreign:
+            data["skipped_foreign"] = list(self.skipped_foreign)
+        return data
+
+
+def inspect_inventory_ownership(inventory_path: str) -> InventoryOwnership:
+    """Classify whether ``inventory.jsonl`` is absent, jsonl_engine-owned, or foreign."""
+    try:
+        info = os.stat(inventory_path, follow_symlinks=False)
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "foreign"
+    if _is_link_or_reparse(info) or not stat.S_ISREG(info.st_mode):
+        return "foreign"
+    try:
+        with open(inventory_path, "rb") as handle:
+            first_line = handle.readline(MAX_HEADER_LINE_BYTES + 1)
+    except OSError:
+        return "foreign"
+    if not first_line or len(first_line) > MAX_HEADER_LINE_BYTES:
+        return "foreign"
+    try:
+        header = loads(first_line.strip(), path=inventory_path)
+    except Exception:
+        return "foreign"
+    if isinstance(header, dict) and header.get("__type__") == "header" and header.get("kind") == "inventory":
+        return "inventory"
+    return "foreign"
 
 
 def _is_link_or_reparse(info: os.stat_result) -> bool:
@@ -440,6 +480,11 @@ def _inventory_occupancy(
         raise InventoryCatalogError(
             f"inventory already exists; pass force=True to overwrite: '{inventory_path}'"
         )
+    ownership = inspect_inventory_ownership(inventory_path)
+    if ownership == "foreign":
+        raise InventoryCatalogError(
+            f"refusing to overwrite foreign or unheaded inventory owned by another workflow: '{inventory_path}'"
+        )
 
 
 def build_inventory(
@@ -480,11 +525,17 @@ def build_inventory(
             if portable_key in seen_paths:
                 raise InventoryCatalogError(f"duplicate article path in build input: '{raw_path}'")
             seen_paths.add(portable_key)
+            loaded = _load_article_at_catalog_path(
+                root,
+                full,
+                publication_root=active_root,
+            )
+            slug = str(loaded["slug"])
             articles.append(
-                _load_article_at_catalog_path(
-                    root,
-                    full,
-                    publication_root=active_root,
+                project_article_to_inventory_entry(
+                    loaded,
+                    address=slug,
+                    prefix=slug,
                 )
             )
 
@@ -502,11 +553,13 @@ def build_inventory(
                 f"catalog directory changed during inventory publication: '{root}'"
             )
         slugs = sorted((str(article["slug"]) for article in articles), key=str.casefold)
+        addresses = sorted((str(article["address"]) for article in articles), key=str.casefold)
         return InventoryCatalogResult(
             catalog_dir=root,
             inventory_path=published,
             article_count=len(articles),
             slugs=slugs,
+            addresses=addresses,
         )
     finally:
         if owned:
@@ -534,35 +587,34 @@ def _relocate_inventory_path(path: str, *, child: str, slug: str) -> str:
 
 
 def _relocate_inventory_record(record: Dict[str, Any], *, child: str) -> Dict[str, Any]:
-    relocated = copy.deepcopy(record)
-    slug = relocated.get("slug")
-    if not isinstance(slug, str) or not slug:
-        raise InventoryCatalogError(
-            f"child inventory '{child}' contains a row without a string slug"
-        )
-    for form in relocated.get("source_forms") or []:
+    address = record.get("address")
+    if isinstance(address, str) and address:
+        _posix_relative(address)
+    for form in record.get("source_forms") or []:
         if not isinstance(form, dict):
             continue
         if isinstance(form.get("path"), str):
-            form["path"] = _relocate_inventory_path(form["path"], child=child, slug=slug)
+            _posix_relative(form["path"])
         if isinstance(form.get("derived_from"), str):
-            form["derived_from"] = _relocate_inventory_path(
-                form["derived_from"], child=child, slug=slug
-            )
-    evidence = relocated.get("evidence")
+            _posix_relative(form["derived_from"])
+    evidence = record.get("evidence")
     if isinstance(evidence, dict):
         for item in evidence.get("provider_metadata") or []:
             if isinstance(item, dict) and isinstance(item.get("path"), str):
-                item["path"] = _relocate_inventory_path(item["path"], child=child, slug=slug)
-    return relocated
+                _posix_relative(item["path"])
+    try:
+        return relocate_inventory_entry(record, child=child)
+    except ValueError as exc:
+        raise InventoryCatalogError(str(exc)) from exc
 
 
 def _discover_child_inventories(
     root: str,
     publication_root: PinnedPublicationRoot,
-) -> List[tuple[str, str]]:
+) -> tuple[List[tuple[str, str]], List[str]]:
     root_before = publication_root.stat_root()
     discovered: List[tuple[str, str]] = []
+    skipped_foreign: List[str] = []
     try:
         names = publication_root.list_names()
     except OSError as exc:
@@ -605,13 +657,17 @@ def _discover_child_inventories(
                 f"child inventory exceeds the {MAX_CHILD_INVENTORY_BYTES}-byte limit: "
                 f"'{inventory_path}'"
             )
+        ownership = inspect_inventory_ownership(inventory_path)
+        if ownership == "foreign":
+            skipped_foreign.append(name)
+            continue
         discovered.append((os.path.abspath(inventory_path), name))
 
     root_after = publication_root.stat_root()
     if not _same_snapshot(root_before, root_after):
         raise InventoryCatalogError(f"catalog directory changed while it was enumerated: '{root}'")
     _reject_portable_collisions(discovered)
-    return discovered
+    return discovered, skipped_foreign
 
 
 def _load_child_inventory_rows(path: str, *, child: str) -> List[Dict[str, Any]]:
@@ -641,7 +697,7 @@ def fold_inventory(
 ) -> InventoryCatalogResult:
     """Publish ``inventory.jsonl`` from direct-child ``inventory.jsonl`` stores.
 
-    Children without an inventory are skipped. Inner inventories remain the source of truth.
+    Children without an owned inventory (including foreign/chapter-split inventories) are skipped.
     """
     root, active_root, owned = _catalog_pin(catalog_dir, publication_root)
     try:
@@ -652,7 +708,7 @@ def fold_inventory(
             force=force,
             publication_root=active_root,
         )
-        sources = _discover_child_inventories(root, active_root)
+        sources, skipped_foreign = _discover_child_inventories(root, active_root)
         articles: List[Dict[str, Any]] = []
         for path, child in sources:
             articles.extend(_load_child_inventory_rows(path, child=child))
@@ -670,15 +726,147 @@ def fold_inventory(
                 f"catalog directory changed during inventory publication: '{root}'"
             )
         slugs = sorted((str(article["slug"]) for article in articles), key=str.casefold)
+        addresses = sorted((str(article["address"]) for article in articles), key=str.casefold)
         return InventoryCatalogResult(
             catalog_dir=root,
             inventory_path=published,
             article_count=len(articles),
             slugs=slugs,
+            addresses=addresses,
+            skipped_foreign=skipped_foreign,
         )
     finally:
         if owned:
             active_root.__exit__(None, None, None)
+
+
+def build_inventory_tree(
+    *,
+    catalog_dir: str,
+    recursive: bool = False,
+    force: bool = False,
+    publication_root: PinnedPublicationRoot | None = None,
+) -> InventoryCatalogResult:
+    """Build ``inventory.jsonl`` from direct-child articles and/or child inventories.
+
+    With ``recursive=True``, walks owned child shelves bottom-up first (skipping directories whose
+    ``inventory.jsonl`` is owned by a foreign workflow or that contain neither ``article.json``
+    leaves nor child inventories).
+    """
+    root, active_root, owned = _catalog_pin(catalog_dir, publication_root)
+    try:
+        registry = InventoryRegistry(target_dir=root, publication_root=active_root)
+        inventory_path = registry.get_output_path()
+        _inventory_occupancy(
+            inventory_path,
+            force=force,
+            publication_root=active_root,
+        )
+
+        skipped_foreign: List[str] = []
+        if recursive:
+            names = sorted(active_root.list_names(), key=str.casefold)
+            for name in names:
+                child_path = os.path.join(root, name)
+                info = active_root.stat_child(name)
+                if _is_link_or_reparse(info):
+                    raise InventoryCatalogError(
+                        f"catalog child must not be a symbolic link or reparse point: '{child_path}'"
+                    )
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                # Skip leaf article directories (they hold article.json, not child shelves).
+                try:
+                    article_info = active_root.stat_child_file(name, "article.json")
+                    if stat.S_ISREG(article_info.st_mode):
+                        continue
+                except FileNotFoundError:
+                    pass
+                child_inv = os.path.join(child_path, "inventory.jsonl")
+                child_ownership = inspect_inventory_ownership(child_inv)
+                if child_ownership == "foreign":
+                    skipped_foreign.append(name)
+                    continue
+                # Only recurse into directories that have direct article.json leaves or descendant inventories/shelves.
+                if _subtree_has_buildable_work(child_path):
+                    child_result = build_inventory_tree(
+                        catalog_dir=child_path,
+                        recursive=True,
+                        force=force,
+                    )
+                    for item in child_result.skipped_foreign:
+                        skipped_foreign.append(f"{name}/{item}")
+
+        article_paths = _discover_article_paths(root, active_root)
+        child_sources, direct_foreign = _discover_child_inventories(root, active_root)
+        for name in direct_foreign:
+            if name not in skipped_foreign:
+                skipped_foreign.append(name)
+
+        entries: List[Dict[str, Any]] = []
+        for raw_path in article_paths:
+            full = os.path.abspath(raw_path)
+            loaded = _load_article_at_catalog_path(
+                root,
+                full,
+                publication_root=active_root,
+            )
+            slug = str(loaded["slug"])
+            entries.append(
+                project_article_to_inventory_entry(
+                    loaded,
+                    address=slug,
+                    prefix=slug,
+                )
+            )
+        for path, child in child_sources:
+            entries.extend(_load_child_inventory_rows(path, child=child))
+
+        try:
+            published = registry.rebuild(entries, overwrite=force)
+        except FileExistsError as exc:
+            raise InventoryCatalogError(
+                f"inventory already exists; pass force=True to overwrite: '{inventory_path}'"
+            ) from exc
+        except DuplicateEntry as exc:
+            raise InventoryCatalogError(str(exc)) from exc
+
+        if not active_root.path_is_current():
+            raise InventoryCatalogError(
+                f"catalog directory changed during inventory publication: '{root}'"
+            )
+        slugs = sorted((str(entry["slug"]) for entry in entries), key=str.casefold)
+        addresses = sorted((str(entry["address"]) for entry in entries), key=str.casefold)
+        return InventoryCatalogResult(
+            catalog_dir=root,
+            inventory_path=published,
+            article_count=len(entries),
+            slugs=slugs,
+            addresses=addresses,
+            skipped_foreign=sorted(set(skipped_foreign), key=str.casefold),
+        )
+    finally:
+        if owned:
+            active_root.__exit__(None, None, None)
+
+
+def _subtree_has_buildable_work(directory: str) -> bool:
+    """Return True if ``directory`` contains direct-child article.json or owned child inventories."""
+    try:
+        with os.scandir(directory) as entries:
+            subdirs = [entry for entry in entries if entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return False
+    for entry in subdirs:
+        if os.path.isfile(os.path.join(entry.path, "article.json")):
+            return True
+        child_inv = os.path.join(entry.path, "inventory.jsonl")
+        ownership = inspect_inventory_ownership(child_inv)
+        if ownership == "inventory":
+            return True
+        if ownership == "absent" and _subtree_has_buildable_work(entry.path):
+            return True
+    return False
 
 
 def load_article_paths_json(path: str) -> List[str]:

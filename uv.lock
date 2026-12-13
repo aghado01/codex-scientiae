@@ -154,6 +154,7 @@ dependencies = [
     { name = "jsonschema" },
     { name = "mcp" },
     { name = "pydantic" },
+    { name = "pypdf" },
 ]
 
 [package.dev-dependencies]
@@ -162,7 +163,6 @@ dev = [
     { name = "fonttools" },
     { name = "hatchling" },
     { name = "pikepdf" },
-    { name = "pypdf" },
     { name = "pypdfium2" },
     { name = "pytest" },
 ]
@@ -175,6 +175,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.20,<5" },
     { name = "mcp", specifier = ">=2,<3" },
     { name = "pydantic", specifier = ">=2.13,<3" },
+    { name = "pypdf", specifier = ">=6.21,<7" },
 ]
 
 [package.metadata.requires-dev]
@@ -183,7 +184,6 @@ dev = [
     { name = "fonttools", specifier = ">=4.63,<5" },
     { name = "hatchling", specifier = "==1.32.0" },
     { name = "pikepdf", specifier = ">=10.18,<11" },
-    { name = "pypdf", specifier = ">=6.21,<7" },
     { name = "pypdfium2", specifier = ">=5.15,<6" },
     { name = "pytest", specifier = ">=9,<10" },
 ]

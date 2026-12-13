@@ -24,7 +24,7 @@ from jsonl_engine.schemas import get_schema_catalog
 from jsonl_engine.paths import RepoPaths, find_repository_root
 from jsonl_engine.sidecar import store_paths
 
-from jsonl_test_support import article
+from jsonl_test_support import article, inventory_entry
 
 
 class DeclaredMissingSchemaRegistry(BaseStore):
@@ -88,30 +88,28 @@ class TestJsonlEngineV7(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 find_repository_root(start_path=os.path.abspath(os.sep))
 
-    def test_inventory_row_is_an_article_object(self):
-        """An article object is inserted verbatim as a row; no projection, no row shape."""
+    def test_inventory_row_is_a_shelf_addressed_article_projection(self):
+        """An inventory row extends article.schema.json with a shelf-relative address."""
         with tempfile.TemporaryDirectory() as tmpdir:
             inv = InventoryRegistry(target_dir=tmpdir)
-            out_file = inv.rebuild([article()])
+            entry = inventory_entry()
+            out_file = inv.rebuild([entry])
             self.assertTrue(os.path.exists(out_file))
             self.assertEqual(os.path.basename(out_file), "inventory.jsonl")
 
             records = list(JsonlStore(out_file))
             header, rows = records[0], records[1:]
             self.assertEqual("header", header["__type__"])
-            self.assertEqual(["/slug"], header["identity"])
+            self.assertEqual(["/address"], header["identity"])
             self.assertEqual(1, header["count"])
-            self.assertEqual([article()], rows)
+            self.assertEqual([entry], rows)
 
-    def test_one_schema_governs_article_and_inventory_row(self):
+    def test_inventory_entry_schema_extends_article_schema_with_address(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            self.assertEqual(
-                InventoryRegistry.RECORD_SCHEMA,
-                ArticleManifest.RECORD_SCHEMA,
-            )
-            record = article()
-            InventoryRegistry(target_dir=tmpdir).validate_record(record)
-            ArticleManifest(target_dir=tmpdir).validate_record(record)
+            self.assertEqual("inventory-entry.schema.json", InventoryRegistry.RECORD_SCHEMA)
+            self.assertEqual("article.schema.json", ArticleManifest.RECORD_SCHEMA)
+            InventoryRegistry(target_dir=tmpdir).validate_record(inventory_entry())
+            ArticleManifest(target_dir=tmpdir).validate_record(article())
 
     def test_graph_primitive_is_dormant(self):
         """It is discoverable as a reference, and no kind declares it."""

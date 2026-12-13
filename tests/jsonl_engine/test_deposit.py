@@ -21,6 +21,7 @@ from jsonl_engine import (
     ArticleManifest,
     DepositConflict,
     DepositError,
+    InventoryRegistry,
     PinnedPublicationRoot,
     deposit_article,
 )
@@ -1415,11 +1416,13 @@ class TestFormAgnosticDeposit(unittest.TestCase):
                     "checks": [
                         {"name": "pdf-source-present", "outcome": "passed"},
                         {"name": "html-source-present", "outcome": "passed"},
+                    ],
+                    "attempted_forms": [
                         {
-                            "name": "latex-source-materialization",
-                            "outcome": "failed",
+                            "form": "latex-source",
+                            "status": "failed",
                             "reason": "corrupt tarball",
-                        },
+                        }
                     ],
                     "package_control_files": [],
                 },
@@ -1430,6 +1433,16 @@ class TestFormAgnosticDeposit(unittest.TestCase):
             )
             self.assertEqual("rebuilt", rebuilt.status)
             self.assertEqual("partial", rebuilt.article["validation"]["status"])
+            self.assertEqual(
+                [
+                    {
+                        "form": "latex-source",
+                        "status": "failed",
+                        "reason": "corrupt tarball",
+                    }
+                ],
+                rebuilt.article["validation"]["attempted_forms"],
+            )
             self.assertEqual(
                 ["pdf-source", "html-source"],
                 [item["role"] for item in rebuilt.article["source_forms"]],
@@ -1463,6 +1476,63 @@ class TestFormAgnosticDeposit(unittest.TestCase):
                     findings=findings,
                     archive=f"{slug}.tar.gz",
                 )
+
+    def test_schema_rejects_unknown_roles_unpaired_latex_and_failed_probe_outcome(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            slug = "2401.00004v1"
+            document_dir = os.path.join(tmpdir, slug)
+            os.mkdir(document_dir)
+            pdf_name = self._write_pdf(document_dir, slug)
+            base = deposit_article(
+                document_dir=document_dir,
+                slug=slug,
+                publication="published-forms",
+                findings={
+                    "checks": [{"name": "pdf-source-present", "outcome": "passed"}],
+                    "package_control_files": [],
+                },
+                pdf=pdf_name,
+            ).article
+
+            unknown_role = copy.deepcopy(base)
+            unknown_role["source_forms"] = [
+                {"role": "unknown-form", "path": "x.bin", "format": "application/octet-stream"}
+            ]
+
+            unpaired_latex = copy.deepcopy(base)
+            unpaired_latex["source_forms"] = [
+                {
+                    "role": "latex-source-archive",
+                    "path": f"{slug}.tar.gz",
+                    "format": "application/gzip",
+                    "archive_kind": "tar+gzip",
+                    "bytes": 4,
+                    "sha256": "a" * 64,
+                }
+            ]
+
+            bad_probe = copy.deepcopy(base)
+            bad_probe["validation"]["checks"].append(
+                {"name": "latex-source", "outcome": "failed", "reason": "bad"}
+            )
+
+            manifest = ArticleManifest(target_dir=document_dir)
+            registry = InventoryRegistry(target_dir=tmpdir)
+            for label, bad in (
+                ("unknown-role", unknown_role),
+                ("unpaired-latex", unpaired_latex),
+                ("failed-probe-outcome", bad_probe),
+            ):
+                with self.subTest(case=label):
+                    with self.assertRaises(jsonschema.ValidationError):
+                        manifest.validate_record(bad)
+                    bad_inv = copy.deepcopy(bad)
+                    bad_inv["schema"] = "codex-scientiae/inventory-entry/0.1"
+                    bad_inv["address"] = slug
+                    with self.assertRaises(jsonschema.ValidationError):
+                        registry.validate_record(bad_inv)
 
 
 if __name__ == "__main__":

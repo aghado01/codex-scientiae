@@ -509,6 +509,18 @@
             "$ref": "#/$defs/fileRecord"
           },
           {
+            "properties": {
+              "role": {
+                "enum": [
+                  "latex-source-archive",
+                  "latex-source-tree",
+                  "pdf-source",
+                  "html-source"
+                ]
+              }
+            }
+          },
+          {
             "if": {
               "properties": {
                 "role": {
@@ -653,11 +665,192 @@
         },
         "checks": {
           "$ref": "#/$defs/probeLedger"
+        },
+        "attempted_forms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "form",
+              "status",
+              "reason"
+            ],
+            "properties": {
+              "form": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "failed",
+                  "skipped"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": true
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source_forms": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "role"
+              ],
+              "properties": {
+                "role": {
+                  "const": "latex-source-archive"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "source_forms"
+        ]
+      },
+      "then": {
+        "properties": {
+          "source_forms": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "role"
+              ],
+              "properties": {
+                "role": {
+                  "const": "latex-source-tree"
+                }
+              }
+            }
+          },
+          "evidence": {
+            "required": [
+              "latex_source"
+            ],
+            "properties": {
+              "latex_source": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source_forms": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "role"
+              ],
+              "properties": {
+                "role": {
+                  "const": "latex-source-tree"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "source_forms"
+        ]
+      },
+      "then": {
+        "properties": {
+          "source_forms": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "role"
+              ],
+              "properties": {
+                "role": {
+                  "const": "latex-source-archive"
+                }
+              }
+            }
+          },
+          "evidence": {
+            "required": [
+              "latex_source"
+            ],
+            "properties": {
+              "latex_source": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evidence": {
+            "required": [
+              "latex_source"
+            ],
+            "properties": {
+              "latex_source": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "required": [
+          "evidence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "source_forms": {
+            "allOf": [
+              {
+                "contains": {
+                  "type": "object",
+                  "required": [
+                    "role"
+                  ],
+                  "properties": {
+                    "role": {
+                      "const": "latex-source-archive"
+                    }
+                  }
+                }
+              },
+              {
+                "contains": {
+                  "type": "object",
+                  "required": [
+                    "role"
+                  ],
+                  "properties": {
+                    "role": {
+                      "const": "latex-source-tree"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "portableLeaf": {
       "type": "string",
@@ -698,8 +891,7 @@
             "enum": [
               "passed",
               "not-applicable",
-              "waived",
-              "failed"
+              "waived"
             ]
           },
           "reason": {

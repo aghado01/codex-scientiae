@@ -9,6 +9,7 @@ from procurement.configuration.models import (
     LocalInboxSettings,
     ProviderHttpSettings,
     RuntimeSecrets,
+    ShelfSettings,
 )
 
 __all__ = [
@@ -19,5 +20,6 @@ __all__ = [
     "LocalInboxSettings",
     "ProviderHttpSettings",
     "RuntimeSecrets",
+    "ShelfSettings",
     "load_settings",
 ]

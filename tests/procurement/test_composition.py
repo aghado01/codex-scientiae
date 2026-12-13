@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from pydantic import ValidationError
 
@@ -238,3 +242,75 @@ class TestCompositionValidation(unittest.TestCase):
 
         with self.assertRaisesRegex(ValidationError, "Input should be 2"):
             DiscoverySettings.model_validate(payload)
+
+    def test_shelves_key_aliases_catalogs_and_rejects_conflicts(self) -> None:
+        payload = copy.deepcopy(load_settings().model_dump())
+        payload["acquisition"]["shelves"] = payload["acquisition"].pop("catalogs")
+        settings = DiscoverySettings.model_validate(payload)
+        self.assertEqual(settings.acquisition.shelves, settings.acquisition.catalogs)
+
+        conflicting = copy.deepcopy(load_settings().model_dump())
+        conflicting["acquisition"]["shelves"] = [{"name": "other", "path": "other"}]
+        with self.assertRaisesRegex(ValidationError, "cannot specify both 'shelves' and 'catalogs'"):
+            DiscoverySettings.model_validate(conflicting)
+
+    def test_corpus_root_overlay_loads_shelves_and_inboxes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            corpus = Path(tmpdir)
+            (corpus / "supellex" / "staging").mkdir(parents=True)
+            (corpus / "supellex" / "PDFs").mkdir(parents=True)
+            overlay = {
+                "acquisition": {
+                    "staging_root": "fornax/procurement/staging",
+                    "shelves": [
+                        {"name": "staging", "path": "supellex/staging"},
+                        {"name": "pdfs", "path": "supellex/PDFs"},
+                    ],
+                    "local_inboxes": [
+                        {"name": "manual", "path": "fornax/procurement/inbox"},
+                    ],
+                }
+            }
+            (corpus / "procurement.json").write_text(
+                json.dumps(overlay), encoding="utf-8"
+            )
+            application = build_application(workspace_root=corpus)
+            try:
+                shelf_names = [item.name for item in application.catalogs.catalogs()]
+                self.assertEqual(["pdfs", "staging"], shelf_names)
+                self.assertTrue((corpus / "fornax" / "procurement" / "staging").is_dir())
+                self.assertTrue((corpus / "fornax" / "procurement" / "inbox").is_dir())
+            finally:
+                asyncio.run(application.close())
+
+    def test_agents_overlay_and_env_override_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            corpus = Path(tmpdir)
+            (corpus / ".agents").mkdir()
+            (corpus / ".agents" / "procurement.json").write_text(
+                json.dumps(
+                    {
+                        "acquisition": {
+                            "shelves": [{"name": "agents_shelf", "path": "s1"}]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_settings(workspace_root=corpus)
+            self.assertEqual(("agents_shelf",), tuple(s.name for s in loaded.acquisition.shelves))
+
+            env_file = corpus / "custom.json"
+            env_file.write_text(
+                json.dumps(
+                    {
+                        "acquisition": {
+                            "shelves": [{"name": "env_shelf", "path": "s2"}]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CDXSCI_PROCUREMENT_CONFIG": str(env_file)}):
+                env_loaded = load_settings(workspace_root=corpus)
+            self.assertEqual(("env_shelf",), tuple(s.name for s in env_loaded.acquisition.shelves))

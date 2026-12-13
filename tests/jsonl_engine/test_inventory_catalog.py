@@ -18,8 +18,10 @@ from jsonl_engine.inventory_catalog import (
     MAX_ARTICLE_MANIFEST_BYTES,
     InventoryCatalogError,
     build_inventory,
+    build_inventory_tree,
     discover_article_paths,
     fold_inventory,
+    inspect_inventory_ownership,
 )
 from jsonl_engine.kinds.inventory import InventoryRegistry
 from jsonl_engine.kinds.registry import DuplicateEntry
@@ -27,7 +29,7 @@ from jsonl_engine.publication import PinnedPublicationRoot
 from jsonl_engine.reader import JsonlStore
 from jsonl_engine.sidecar import SCRATCH_ROOT_ENV
 
-from jsonl_test_support import article as article_record
+from jsonl_test_support import article as article_record, inventory_entry
 from tests.filesystem import directory_link
 
 
@@ -488,7 +490,7 @@ class TestInventoryCatalog(unittest.TestCase):
         with tempfile.TemporaryDirectory() as catalog:
             registry = InventoryRegistry(target_dir=catalog)
             with self.assertRaisesRegex(DuplicateEntry, "ordinal-ignore-case"):
-                registry.collate([article_record("Paper"), article_record("paper")])
+                registry.collate([inventory_entry("Paper"), inventory_entry("paper")])
 
     def test_discovery_rejects_symlinked_catalog_children_when_supported(self):
         with tempfile.TemporaryDirectory() as catalog, tempfile.TemporaryDirectory() as outside:
@@ -589,7 +591,7 @@ class TestInventoryCatalog(unittest.TestCase):
             self.assertEqual(0, result.article_count)
             self.assertEqual([], result.slugs)
 
-    def test_fold_refuses_duplicate_slugs_across_children(self):
+    def test_fold_preserves_duplicate_slugs_under_distinct_addresses(self):
         with tempfile.TemporaryDirectory() as parent:
             left = os.path.join(parent, "left")
             right = os.path.join(parent, "right")
@@ -597,8 +599,33 @@ class TestInventoryCatalog(unittest.TestCase):
             _write_json(os.path.join(right, "a.0001v1", "article.json"), article_record("a.0001v1"))
             build_inventory(catalog_dir=left)
             build_inventory(catalog_dir=right)
-            with self.assertRaisesRegex(InventoryCatalogError, "Duplicate entry"):
-                fold_inventory(catalog_dir=parent)
+            result = fold_inventory(catalog_dir=parent)
+            self.assertEqual(2, result.article_count)
+            self.assertEqual(["left/a.0001v1", "right/a.0001v1"], result.addresses)
+
+    def test_foreign_inventory_is_never_overwritten_or_folded(self):
+        with tempfile.TemporaryDirectory() as parent:
+            owned = os.path.join(parent, "owned")
+            foreign = os.path.join(parent, "Ratcliffe2019")
+            os.makedirs(foreign)
+            _write_json(os.path.join(owned, "a.0001v1", "article.json"), article_record("a.0001v1"))
+            foreign_inv = os.path.join(foreign, "inventory.jsonl")
+            foreign_line = json.dumps(
+                {"filename": "01_cover.pdf", "source_pdf": "Ratcliffe2019.pdf", "verified": True}
+            )
+            with open(foreign_inv, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(foreign_line + "\n")
+
+            self.assertEqual("foreign", inspect_inventory_ownership(foreign_inv))
+            with self.assertRaisesRegex(InventoryCatalogError, "foreign or unheaded"):
+                build_inventory(catalog_dir=foreign, force=True)
+
+            result = build_inventory_tree(catalog_dir=parent, recursive=True, force=True)
+            self.assertEqual(1, result.article_count)
+            self.assertEqual(["owned/a.0001v1"], result.addresses)
+            self.assertEqual(["Ratcliffe2019"], result.skipped_foreign)
+            with open(foreign_inv, "r", encoding="utf-8") as handle:
+                self.assertEqual(foreign_line + "\n", handle.read())
 
     def test_fold_existing_inventory_is_refused_without_force(self):
         with tempfile.TemporaryDirectory() as parent:

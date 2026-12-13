@@ -9,7 +9,13 @@ from .article import (
     ArticleMetadataContribution,
     ArticleMetadataExtension,
 )
-from .inventory import InventoryRegistry
+from .curation import CurationRegistry
+from .inventory import (
+    INVENTORY_ENTRY_SCHEMA_ID,
+    InventoryRegistry,
+    project_article_to_inventory_entry,
+    relocate_inventory_entry,
+)
 from .schema_registry import SchemaRegistry
 
 __all__ = [
@@ -23,6 +29,10 @@ __all__ = [
     "ArticleMetadataContribution",
     "ArticleMetadataExtension",
     "MAX_ARTICLE_MANIFEST_BYTES",
+    "CurationRegistry",
+    "INVENTORY_ENTRY_SCHEMA_ID",
     "InventoryRegistry",
+    "project_article_to_inventory_entry",
+    "relocate_inventory_entry",
     "SchemaRegistry",
 ]

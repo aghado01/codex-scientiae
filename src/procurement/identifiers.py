@@ -151,6 +151,42 @@ def split_zenodo_id(value: object) -> ZenodoIdentifier:
     )
 
 
+def doi_slug(value: object) -> str:
+    """Return a portable filesystem leaf slug for a canonical DOI."""
+
+    doi = normalize_doi(value)
+    if not is_doi(doi):
+        raise IdentifierError(f"invalid DOI artifact identifier: {value!r}")
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", doi or "").strip("_.")
+    if not slug:
+        raise IdentifierError(f"invalid DOI artifact identifier: {value!r}")
+    return slug
+
+
+_RESERVED_WINDOWS = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def sanitize_slug(value: object) -> str:
+    """Derive a portable leaf slug from an arbitrary filename stem or string."""
+
+    raw = str(value).strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip(" ._")
+    if not cleaned or cleaned in (".", ".."):
+        raise IdentifierError(f"cannot derive a portable slug from: {value!r}")
+    if cleaned.split(".", 1)[0].upper() in _RESERVED_WINDOWS:
+        cleaned = f"doc_{cleaned}"
+    return cleaned[:128].rstrip(" .")
+
+
 def artifact_slug(provider: str, identifier: object) -> str:
     """Return the canonical portable leaf for an artifact-provider identity."""
 
@@ -160,11 +196,5 @@ def artifact_slug(provider: str, identifier: object) -> str:
     if key == "zenodo":
         return split_zenodo_id(identifier).slug
     if key == "scihub":
-        doi = normalize_doi(identifier)
-        if not is_doi(doi):
-            raise IdentifierError(f"invalid DOI artifact identifier: {identifier!r}")
-        slug = re.sub(r"[^A-Za-z0-9._-]", "_", doi or "").strip("_")
-        if not slug:
-            raise IdentifierError(f"invalid DOI artifact identifier: {identifier!r}")
-        return slug
+        return doi_slug(identifier)
     raise IdentifierError(f"unknown artifact provider: {provider!r}")

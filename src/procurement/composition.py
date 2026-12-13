@@ -12,9 +12,12 @@ from procurement.errors import ConfigurationError
 from procurement.operations.acquisition import AcquisitionService
 from procurement.operations.catalogs import ArticleCatalogService
 from procurement.operations.discovery import DiscoveryService
+from procurement.operations.enrich import ArticleEnrichmentService
+from procurement.operations.inspect import ArticleInspectionService
 from procurement.operations.local_import import LocalImportService
 from procurement.operations.materialization import SourceMaterializationService
 from procurement.operations.metadata import MetadataService
+from procurement.operations.pdf_catalog import PdfShelfService
 from procurement.operations.procure import ProcureService
 from procurement.providers import (
     ProviderFactoryCatalog,
@@ -47,14 +50,18 @@ def build_application(
 ) -> ProcurementApplication:
     """Construct the configured provider catalog and application services."""
 
-    settings = settings or load_settings()
     factories = (
         get_builtin_provider_factory_catalog()
         if provider_factories is None
         else provider_factories
     )
-    _validate_composition_settings(settings, factories)
-    root = _resolve_workspace_root(workspace_root)
+    if settings is None:
+        root = _resolve_workspace_root(workspace_root)
+        settings = load_settings(workspace_root=root)
+        _validate_composition_settings(settings, factories)
+    else:
+        _validate_composition_settings(settings, factories)
+        root = _resolve_workspace_root(workspace_root)
     staging_root = _resolve_configured_directory(
         root,
         settings.acquisition.staging_root,
@@ -165,20 +172,27 @@ def build_application(
             article_catalog_roots,
             lock_timeout=settings.acquisition.lock_timeout_seconds,
         )
+        archive_limits = ArchiveLimits(
+            max_archive_bytes=settings.acquisition.limits.source_bytes,
+            max_gzip_payload_bytes=settings.acquisition.limits.expanded_source_bytes,
+            max_extracted_bytes=settings.acquisition.limits.expanded_source_bytes,
+            max_member_bytes=settings.acquisition.limits.expanded_source_bytes,
+            max_entries=settings.acquisition.limits.archive_entries,
+        )
         materialization_service = SourceMaterializationService(
             metadata,
             source_store,
-            archive_limits=ArchiveLimits(
-                max_archive_bytes=settings.acquisition.limits.source_bytes,
-                max_gzip_payload_bytes=settings.acquisition.limits.expanded_source_bytes,
-                max_extracted_bytes=settings.acquisition.limits.expanded_source_bytes,
-                max_member_bytes=settings.acquisition.limits.expanded_source_bytes,
-                max_entries=settings.acquisition.limits.archive_entries,
-            ),
+            archive_limits=archive_limits,
             lock_timeout=settings.acquisition.lock_timeout_seconds,
             pdf_bytes=settings.acquisition.limits.pdf_bytes,
         )
         procure_service = ProcureService(acquisition_service, materialization_service)
+        inspection_service = ArticleInspectionService(
+            article_catalog_roots,
+            archive_limits=archive_limits,
+        )
+        enrichment_service = ArticleEnrichmentService(metadata, source_store)
+        pdf_shelf_service = PdfShelfService(article_catalog_roots, metadata=metadata)
         roots.assert_current()
         return ProcurementApplication(
             providers=provider_catalog,
@@ -191,6 +205,9 @@ def build_application(
             catalogs=catalog_service,
             materialization=materialization_service,
             procure=procure_service,
+            inspection=inspection_service,
+            enrichment=enrichment_service,
+            pdf_shelves=pdf_shelf_service,
         )
     except BaseException:
         roots.close()

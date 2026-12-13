@@ -29,7 +29,7 @@ class ProviderHttpSettings(BaseModel):
 
 
 class CatalogSettings(BaseModel):
-    """One logical source catalog beneath the application workspace."""
+    """One logical shelf (source catalog) beneath the application workspace."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -40,6 +40,9 @@ class CatalogSettings(BaseModel):
     @classmethod
     def _portable_name(cls, value: object) -> str:
         return validate_deposit_slug(value)
+
+
+ShelfSettings = CatalogSettings
 
 
 class LocalInboxSettings(BaseModel):
@@ -78,6 +81,29 @@ class AcquisitionSettings(BaseModel):
     local_inboxes: tuple[LocalInboxSettings, ...]
     lock_timeout_seconds: float = Field(default=60.0, gt=0)
     limits: ArtifactLimitSettings
+
+    @property
+    def shelves(self) -> tuple[ShelfSettings, ...]:
+        """Return configured shelves (canonical alias for catalogs)."""
+        return self.catalogs
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_shelves_key(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        has_shelves = "shelves" in value
+        has_catalogs = "catalogs" in value
+        if not has_shelves:
+            return value
+        normalized = dict(value)
+        shelves = normalized.pop("shelves")
+        if has_catalogs and normalized["catalogs"] != shelves:
+            raise ValueError(
+                "acquisition settings cannot specify both 'shelves' and 'catalogs' with different entries"
+            )
+        normalized["catalogs"] = shelves
+        return normalized
 
     @model_validator(mode="after")
     def _unique_logical_names(self) -> Self:

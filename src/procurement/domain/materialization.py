@@ -17,7 +17,7 @@ from procurement.domain.metadata import ArtifactReference
 from procurement.domain.works import WorkIdentityAnchor
 from procurement.identifiers import is_doi, normalize_doi
 
-MetadataMode = Literal["required", "omit", "best-effort"]
+MetadataMode = Literal["required", "omit", "best-effort", "local"]
 PORTABLE_RELATIVE_PATTERN = (
     r"^(?!(?:.*\/)?(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|"
     r"[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\.|\/|$))"
@@ -117,8 +117,18 @@ class BestEffortMetadata(DomainModel):
         return _metadata_fallback_names(value)
 
 
+class LocalMetadata(DomainModel):
+    """Consume persisted leaf metadata sidecars locally without making network calls."""
+
+    mode: Literal["local"] = "local"
+
+
 SourceMetadataInput = Annotated[
-    ArtifactIdentityMetadata | ExplicitDoiMetadata | OmitArticleMetadata | BestEffortMetadata,
+    ArtifactIdentityMetadata
+    | ExplicitDoiMetadata
+    | OmitArticleMetadata
+    | BestEffortMetadata
+    | LocalMetadata,
     Field(discriminator="mode"),
 ]
 
@@ -138,6 +148,7 @@ class SourceMaterializationRequest(DomainModel):
     metadata: SourceMetadataInput = Field(default_factory=ArtifactIdentityMetadata)
     rebuild: bool = False
     strict_latex: bool = False
+    adopt_unreceipted: bool = False
 
     @field_validator("catalog", mode="before")
     @classmethod
@@ -169,6 +180,8 @@ class SourceMaterializationRequest(DomainModel):
             return "omit"
         if self.metadata.mode == "best-effort":
             return "best-effort"
+        if self.metadata.mode == "local":
+            return "local"
         return "required"
 
     @property
@@ -242,6 +255,7 @@ __all__ = [
     "ArtifactIdentityMetadata",
     "BestEffortMetadata",
     "ExplicitDoiMetadata",
+    "LocalMetadata",
     "MetadataMode",
     "OmitArticleMetadata",
     "PORTABLE_RELATIVE_PATTERN",

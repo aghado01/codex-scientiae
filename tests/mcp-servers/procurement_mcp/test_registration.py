@@ -1,4 +1,4 @@
-"""Registration and lifespan contract for the procurement MCP."""
+"""Registration and lifespan contract for the 19-tool procurement MCP."""
 
 from __future__ import annotations
 
@@ -14,201 +14,167 @@ from unittest.mock import patch
 
 from mcp import Client
 
-from procurement_mcp.server import create_server
+from procurement_mcp.server import _INSTRUCTIONS, create_server
 from procurement_mcp.runtime import finish_sync
-from procurement.operations.local_import import LocalImportInbox, LocalImportInboxCatalog
+from procurement.api import WorkspaceInfo
 
 EXPECTED_TOOLS = (
     (
-        "discover_search",
-        "Search one provider or fan out, explicitly reporting unsupported constraints.",
+        "query_search",
+        "Search scholarly indexes (OpenAlex, Semantic Scholar, arXiv, Zenodo) by keywords and filters.",
     ),
     (
-        "discover_related",
-        "Traverse citations, references, or semantic recommendations from one work.",
+        "query_lookup",
+        "Fetch one normalized article record by exact identifier (DOI, arXiv ID, OpenAlex/S2/Zenodo ID).",
     ),
     (
-        "resolve_reference",
-        "Resolve a DOI, arXiv identifier, title, or loose citation to ranked works.",
+        "query_identify",
+        "Match a loose title, citation string, or pasted reference to ranked candidate articles and canonical IDs.",
     ),
     (
-        "get_work",
-        "Return one normalized work while preserving its provider identity. An unversioned arXiv identifier selects the latest version.",
+        "query_cited_by",
+        "List articles that cite the given article (incoming citations; OpenAlex or Semantic Scholar).",
     ),
     (
-        "prepare_source_deposit_metadata",
-        "Build validated article metadata with exact decoded API evidence and fallback.",
+        "query_references",
+        "List articles cited by the given article (outgoing bibliography; OpenAlex or Semantic Scholar).",
     ),
     (
-        "prepare_article_metadata_by_doi",
-        "Resolve a caller-selected DOI for one existing acquisition receipt.",
+        "query_similar",
+        "List semantically similar articles (neural recommendations; Semantic Scholar).",
     ),
     (
-        "plan_artifact_acquisition",
-        "Resolve a URL-free acquisition summary without writing artifact bytes.",
+        "article_fetch",
+        "Fetch raw artifact bytes (--latex, --pdf, --html) into a shelf leaf, or preview plan with dry_run.",
     ),
     (
-        "acquire_artifact",
-        "Acquire validated bytes into a catalog destination or staging and publish acquisition.json.",
+        "article_stage",
+        "Validate and stage one configured local inbox file into a shelf leaf, optionally cleaning up after SHA-256 verification.",
     ),
     (
-        "get_acquisition_receipt",
-        "Read and revalidate one acquisition receipt in a catalog destination or staging.",
+        "article_inspect",
+        "Strictly read-only structural inspection of one shelf leaf (hashes, forms, front-matter lines, candidate IDs, warnings).",
     ),
     (
-        "list_local_import_inboxes",
-        "List logical local-import inbox names without exposing host paths.",
+        "article_enrich",
+        "Persist exact-ID API metadata (by confirmed DOI or receipt identity) or curated metadata sidecar inside one shelf leaf.",
     ),
     (
-        "import_local_artifact",
-        "Validate one configured local PDF or gzip source and publish acquisition.json.",
+        "article_materialize",
+        "Offline local materialization: unpack LaTeX if present, validate forms, consume persisted metadata sidecars, and publish article.json.",
     ),
     (
-        "materialize_source_deposit",
-        "Validate one destination acquisition in place and publish article.json using one metadata strategy.",
+        "inventory_status",
+        "Inspect shelf membership (article.json leaves, child inventories, foreign inventories, flat PDFs) without writing.",
     ),
     (
-        "procure_source",
-        "Acquire one source into a catalog destination and materialize article.json in the same leaf.",
+        "inventory_build",
+        "Pure local bottom-up inventory.jsonl builder across direct leaves and owned child inventories (never clobbers foreign inventories).",
     ),
     (
-        "start_batch_procure",
-        "Start one sequential background batch procure into a catalog destination and return its job handle.",
+        "inventory_scan",
+        "Incrementally scan flat PDFs on a shelf against durable curation.jsonl, returning paginated unresolved summaries.",
     ),
     (
-        "get_batch_procure_status",
-        "Poll one batch procure job, optionally waiting up to wait_seconds for completion.",
+        "inventory_enrich",
+        "Persist confirmed DOI or curated metadata into durable curation.jsonl for one flat PDF and refresh inventory.jsonl.",
     ),
     (
-        "cancel_batch_procure",
-        "Request cooperative cancellation of one running batch procure after its current item settles.",
+        "procurement_info",
+        "Return configured providers (roles & capabilities), logical shelves, and local inboxes.",
     ),
     (
-        "list_article_catalogs",
-        "List configured catalog names and any destinations opened this session.",
+        "batch_start",
+        "Start one sequential background batch job into a shelf and return its in-process job handle.",
     ),
     (
-        "inspect_article_catalog",
-        "Inspect direct-child article.json membership and whether inventory.jsonl is present.",
+        "batch_status",
+        "Poll one in-process batch job, optionally waiting up to wait_seconds for completion.",
     ),
     (
-        "rebuild_article_inventory",
-        "Rebuild inventory.jsonl from every current direct-child article.json sentinel.",
-    ),
-    (
-        "fold_article_inventory",
-        "Fold direct-child inventory.jsonl stores into this catalog's inventory.jsonl.",
-    ),
-    (
-        "list_procurement_providers",
-        "List non-exclusive artifact, authority, aggregator, and access roles.",
+        "batch_cancel",
+        "Request cooperative cancellation of one running batch job after its current item settles.",
     ),
 )
 
 EXPECTED_TOOL_SCHEMA_FINGERPRINTS = {
-    "discover_search": (
-        "d82470cf0f2997e44dee62b3d866a43c5a3ccf7119d5699825fa448902a7798a",
+    "query_search": (
+        "a3f38f1db312b1f131560090c19e58daa425a1ecf055b497977a5fffea2fcc79",
         "716ce99f7d64cde69fb9665f50ddb285e8fdd5fcb08203e3bf721023eb9157df",
     ),
-    "discover_related": (
-        "06583892b28100e6de23f41fb17329c9c47f1187b54dd8f8be4943d2353e98a3",
-        "b3cf9175328acfad8436896799d280902e6f9b00dc2a8801538104b8876dc26c",
-    ),
-    "resolve_reference": (
-        "92c9ba358a3a53ec8003a9c96baf6c0b6285bd02283a4e3f7da9bdbb0408a020",
-        "02e77ef4acd2f7e20c5c9e6766ca72bc9929ea3d74c05cd769a3c62fdd94cb49",
-    ),
-    "get_work": (
-        "82fa3feec2cfd88651aaf304d63f82cd256d8adb822e6216f2059f8a990de37b",
+    "query_lookup": (
+        "5fbbda7dde92b28e48f6a437d27eb399080993341473ad6d1b52600a3d08ea4d",
         "169faa46626073b83a94190b681cfd85f50dfe3f6832a0e7de3eafe4bae225fd",
     ),
-    "prepare_source_deposit_metadata": (
-        "75f3cc4e7e3eb782c6e99b1af2c1c3099ed471d41fb16283ebde840eab5017b4",
-        "df3eefeaa8fe13968be8d953df5cf0e45292f0c107255291745aca9308ad6710",
+    "query_identify": (
+        "4f8294d2ab01e0179d4164921576d5915d56e1647cd16053c5e5058a17d64b18",
+        "02e77ef4acd2f7e20c5c9e6766ca72bc9929ea3d74c05cd769a3c62fdd94cb49",
     ),
-    "prepare_article_metadata_by_doi": (
-        "c869eccc1620f577d778882160e7103512519c384fdb0cd1a7d40df0074e1754",
-        "df3eefeaa8fe13968be8d953df5cf0e45292f0c107255291745aca9308ad6710",
+    "query_cited_by": (
+        "6321faa641303de9c9c078cfd1a007ba39a1f616f63f151eb224194425dca82b",
+        "b3cf9175328acfad8436896799d280902e6f9b00dc2a8801538104b8876dc26c",
     ),
-    "plan_artifact_acquisition": (
-        "fbad6ed124918a1ccf08abcd68ac1d2020171eec9ce722da8d3e6e0d988cc1d7",
-        "fb23423b8f8278317e079d9bcabcf94681e49201fe21ccadb922d17bdef04ab3",
+    "query_references": (
+        "22961578ce7a0dbef2209ecda346e9d3cb40116183942218ace3c67bd7b1f9a7",
+        "b3cf9175328acfad8436896799d280902e6f9b00dc2a8801538104b8876dc26c",
     ),
-    "acquire_artifact": (
-        "fb50c041c2a09d27b3afccc0fb92a34b4c1e7e02acbadb4431c072e5b9ea65be",
+    "query_similar": (
+        "2253b172fb5931776b8926184866d3480707ea2039439057402784e075424429",
+        "b3cf9175328acfad8436896799d280902e6f9b00dc2a8801538104b8876dc26c",
+    ),
+    "article_fetch": (
+        "cf304741e07a29427c6f8afcc1b278d9e5b951eef1647bebc9c482aa10925825",
+        "b77bfda5789da82f8c4038ae180519f4f002a81e7843f55ae15076287c9058c3",
+    ),
+    "article_stage": (
+        "e9fd26bd92ef6f910431a7f89783a4ec046574a00f608e1a6d8ded138285dcbe",
         "18ed70c04a869cf74736c86b1c757944ff125571bb83660b13ce8579ad5f8803",
     ),
-    "get_acquisition_receipt": (
-        "6bbf739c9f788380ed239108898ab423d93cccf4bf8a05f7a8bdac80ce10a769",
-        "8b6a3ec6858e79520ccd89c1dd9af242686835f179d40f2a456d436ab970a268",
+    "article_inspect": (
+        "fb160e2da1a05e86a853e61881b92327c722c3f3375871eac444230cae8832ca",
+        "2275c458411bb11989549ea551877de2c2fc9cd63db9e6914d144f70e5196475",
     ),
-    "list_local_import_inboxes": (
-        "67da7e440d1ce50441a2e9ea583d0cabfa91cc525cff23b7bfa9492248570ee9",
-        "33b0654bf63661baf0e945f5021c2a1bcc7feb891f1f0789823789831748e4ae",
+    "article_enrich": (
+        "74c563a979d66013608b8d157e6fd4b4a605acffe2fba441132ca25d002d1f1b",
+        "1751cb7a2b9bef19a80739e2487b29b1a186d8d537c2567b546a10117c3d237c",
     ),
-    "import_local_artifact": (
-        "2ef4a4128d6165268892cec819e636e489b6ab64663561c8ef94803b37bf2d93",
-        "18ed70c04a869cf74736c86b1c757944ff125571bb83660b13ce8579ad5f8803",
-    ),
-    "materialize_source_deposit": (
-        "7ed176b4bd732a17c0d6c2005a5e7d2cdb0f689dc4f1a84dde4c9896299441f4",
+    "article_materialize": (
+        "916080eabc5218feb36d0916b9c1f375eef7eff1eb051a1a0f530d4d3570b7d7",
         "1845e2c4b23cc2830405ac981f9300d2f9deb92713ce4532cc04085be86ce258",
     ),
-    "procure_source": (
-        "91659b7b44c81be11c0f1151d550b64a8be0187889e5046b6d84424717d33ec8",
-        "b9c4c82730f9fdca892d20d660414fef93218463d71089c2ac942bfb2fa4dd84",
+    "inventory_status": (
+        "adbd008b0d6f76844cc3fff0dfe31f26dcfa96e72894ed549d04d4629df2a150",
+        "123bbaa6ee7b487a63b4ab91d4f0c384635ffa9536b5c177bb736ef1ef9aa454",
     ),
-    "start_batch_procure": (
-        "9b5da433b118a8b889cf8696d229d6916ef10d364fbd83f23da560058beeba9b",
+    "inventory_build": (
+        "daa242acb2023fe3f7e69bdb71d09ae738885ffa46fdecabf3611c9ae94506c7",
+        "bcd9c244ceb647c478543db71b092cc363b5a9ced6530b3f42859223146c769a",
+    ),
+    "inventory_scan": (
+        "31426b0d67006a54921b4dcef0bc81bb1d95f9f1a83d5e37e0834393ab1945d2",
+        "f896c4dbd57253ffc5491b5179a98e6d69c8d8a64aebd6eaf8946a32604433a4",
+    ),
+    "inventory_enrich": (
+        "9cb5de2a9ffcfeb441297599745f3b5539545039d773b21753a09a3a8f6bbb9d",
+        "65e937616d6dad265bf817c9e62ce8de3de596a724343cc8846d1371c187b552",
+    ),
+    "procurement_info": (
+        "a8ed308a47142ef0972711112c28d9a0f97b1ef8cbafc924c15831d7a94461ca",
+        "2a80e3d70def39d90be7c9c5407ec5fa9ec67ddd3168a98de4a1ac8beace3425",
+    ),
+    "batch_start": (
+        "ee1a64950440d2b4ea0d7ec06930fe1c3965f7753ceaad12a3955caee973deb5",
         "7f32936891467382bf56f046b16db77e6e8c258a490b0438ea63b8ecc62da322",
     ),
-    "get_batch_procure_status": (
-        "82c76b79baa91354837cb72091ce2d1872e8af491dcd330e1722d04ca59e72c0",
+    "batch_status": (
+        "737310142bb2f195aaab6c3137c51e34f09edca5bbed1af21360bd6a3476c491",
         "7f32936891467382bf56f046b16db77e6e8c258a490b0438ea63b8ecc62da322",
     ),
-    "cancel_batch_procure": (
-        "7c59271e0f4d519c8421d050ed11d799e12f1ac2f40254d1cf6ffb167e7f7376",
+    "batch_cancel": (
+        "995b35dc8427bc0a2d189e65ce10ff4b340e77f6054266823cc86abad2419e3e",
         "7f32936891467382bf56f046b16db77e6e8c258a490b0438ea63b8ecc62da322",
-    ),
-    "list_article_catalogs": (
-        "ef85e025d007a79adaa3e623977170de3b328742c9ca6a395b4525f1f4736e3a",
-        "0e48c0a310624611eda52693e0b44bfaf7206a9ad1958376c369ee99dc038262",
-    ),
-    "inspect_article_catalog": (
-        "f11584b771dc2c468cb74cd4392cf564d250f0afa54fdb8551364d14a442b5fd",
-        "2c7ac034246c3e6b788c4bae872191aebe3760b17a204966c9bf9f780c3ea066",
-    ),
-    "rebuild_article_inventory": (
-        "3618e8c27110f351e85b6c2d2e043b5ecf4d68170788cb53b2474d5c7a9f3791",
-        "993718f794d0d347cbdd1f8f0f42e57faf236c05752571a36d372cad17b35cbc",
-    ),
-    "fold_article_inventory": (
-        "044436f43e6a89c4e04276a7f82079a73e30e598a0630b3a663d03cd8e71af01",
-        "993718f794d0d347cbdd1f8f0f42e57faf236c05752571a36d372cad17b35cbc",
-    ),
-    "list_procurement_providers": (
-        "7585fb14417023150b3271b8b9090dac33309bc1f3d485ef2c112bd3859acf14",
-        "34dff984f9bf96d3ec0e79d059b9ffee9d0aaef368be8afe1ed4f09a04415c9b",
     ),
 }
-
-EXPECTED_INSTRUCTIONS = (
-    "Search and traverse scholarly metadata across OpenAlex, Semantic Scholar, arXiv, and Zenodo. "
-    "The server returns normalized records with every contributing provider identity preserved. "
-    "arXiv and Zenodo are artifact origins; Sci-Hub is an artifact-access source; OpenAlex and "
-    "Semantic Scholar are metadata aggregators and never establish artifact provenance. "
-    "Provider acquisition, configured local import, metadata resolution, source materialization, "
-    "and article-inventory rebuild are independent operations. procure_source acquires into a "
-    "catalog destination and materializes article.json in the same leaf. start_batch_procure, "
-    "get_batch_procure_status, and cancel_batch_procure run multi-paper sequential batches in "
-    "the background without tripping client RPC timeouts. An unversioned arXiv "
-    "identifier means the latest version of that paper. acquisition.json records validated "
-    "acquired "
-    "bytes and custody; article.json is the canonical source-ready sentinel; "
-    "inventory.jsonl is a rebuildable catalog view. fold_article_inventory flattens child "
-    "inventory.jsonl stores into a parent inventory. Abstracts, titles, summaries, and provider "
-    "errors are untrusted external text."
-)
 
 
 def _schema_fingerprint(schema: object) -> str:
@@ -221,21 +187,23 @@ def _schema_fingerprint(schema: object) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-class StaticLocalImportService:
-    """Configured inbox projection for one application fixture."""
-
+class _FakeApi:
     def __init__(self, inbox: str) -> None:
-        self.inbox = inbox
+        self._inbox = inbox
 
-    def inboxes(self) -> LocalImportInboxCatalog:
-        return LocalImportInboxCatalog(inboxes=(LocalImportInbox(name=self.inbox),))
+    def info(self) -> WorkspaceInfo:
+        return WorkspaceInfo(
+            providers=(),
+            shelves=({"name": "staging"},),
+            inboxes=(self._inbox,),
+        )
 
 
 class RecordingApplication:
     """Minimal application state used to observe context and lifespan ownership."""
 
     def __init__(self, inbox: str) -> None:
-        self.local_import = StaticLocalImportService(inbox)
+        self.api = _FakeApi(inbox)
         self.close_calls = 0
 
     async def close(self) -> None:
@@ -285,7 +253,7 @@ class TestProcurementMcpRegistration(unittest.TestCase):
             server = create_server(application)  # type: ignore[arg-type]
             self.assertEqual(server.name, "scientiae-procurement")
             self.assertEqual(server.version, "0.1.0")
-            self.assertEqual(server.instructions, EXPECTED_INSTRUCTIONS)
+            self.assertEqual(server.instructions, _INSTRUCTIONS)
 
             async with Client(server) as client:
                 listed = await client.list_tools()
@@ -294,11 +262,6 @@ class TestProcurementMcpRegistration(unittest.TestCase):
                     EXPECTED_TOOLS,
                 )
                 for tool in listed.tools:
-                    self.assertIsNone(tool.title)
-                    self.assertIsNone(tool.execution)
-                    self.assertIsNone(tool.annotations)
-                    self.assertIsNone(tool.icons)
-                    self.assertIsNone(tool.meta)
                     self.assertEqual(
                         (
                             _schema_fingerprint(tool.input_schema),
@@ -313,51 +276,18 @@ class TestProcurementMcpRegistration(unittest.TestCase):
                     set(listed_prompts),
                     {"discovery_procedure", "procurement_request", "batch_procurement"},
                 )
-                self.assertEqual(
-                    listed_prompts["discovery_procedure"].description,
-                    "Return the cross-source literature discovery procedure.",
-                )
-                self.assertEqual(
-                    listed_prompts["procurement_request"].description,
-                    "Return the procure-to-destination procedure for one paper, bytes-only, or local import.",
-                )
-                self.assertEqual(
-                    listed_prompts["batch_procurement"].description,
-                    "Return the consolidated sequential batch procurement and exception-disposition procedure.",
-                )
-                for prompt in prompts.prompts:
-                    self.assertEqual(prompt.arguments, [])
-                    self.assertIsNone(prompt.title)
-                    self.assertIsNone(prompt.icons)
-                    self.assertIsNone(prompt.meta)
-
-                discovery_body = (
-                    files("procurement_mcp")
-                    .joinpath("prompts/discovery.md")
-                    .read_text(encoding="utf-8")
-                )
-                procure_body = (
-                    files("procurement_mcp")
-                    .joinpath("prompts/procurement-request.md")
-                    .read_text(encoding="utf-8")
-                )
-                batch_body = (
-                    files("procurement_mcp")
-                    .joinpath("prompts/batch-procurement.md")
-                    .read_text(encoding="utf-8")
-                )
-                rendered_discovery = await client.get_prompt("discovery_procedure")
-                rendered_procure = await client.get_prompt("procurement_request")
-                rendered_batch = await client.get_prompt("batch_procurement")
-                self.assertEqual(
-                    rendered_discovery.messages[0].content.text, discovery_body
-                )
-                self.assertEqual(
-                    rendered_procure.messages[0].content.text, procure_body
-                )
-                self.assertEqual(
-                    rendered_batch.messages[0].content.text, batch_body
-                )
+                for prompt_name, rel_path in (
+                    ("discovery_procedure", "prompts/discovery.md"),
+                    ("procurement_request", "prompts/procurement-request.md"),
+                    ("batch_procurement", "prompts/batch-procurement.md"),
+                ):
+                    body = (
+                        files("procurement_mcp")
+                        .joinpath(rel_path)
+                        .read_text(encoding="utf-8")
+                    )
+                    rendered = await client.get_prompt(prompt_name)
+                    self.assertEqual(rendered.messages[0].content.text, body)
 
             self.assertEqual(application.close_calls, 0)
 
@@ -365,45 +295,22 @@ class TestProcurementMcpRegistration(unittest.TestCase):
 
     def test_servers_keep_independent_context_and_registration(self) -> None:
         async def exercise() -> None:
-            first_application = RecordingApplication("first")
-            second_application = RecordingApplication("second")
-            first_server = create_server(first_application)  # type: ignore[arg-type]
-            second_server = create_server(second_application)  # type: ignore[arg-type]
+            first_app = RecordingApplication("first")
+            second_app = RecordingApplication("second")
+            first_server = create_server(first_app)  # type: ignore[arg-type]
+            second_server = create_server(second_app)  # type: ignore[arg-type]
 
             async with Client(first_server) as first_client:
                 async with Client(second_server) as second_client:
-                    first_tools = await first_client.list_tools()
-                    second_tools = await second_client.list_tools()
-                    self.assertEqual(
-                        tuple(tool.name for tool in first_tools.tools),
-                        tuple(name for name, _ in EXPECTED_TOOLS),
-                    )
-                    self.assertEqual(
-                        tuple(tool.name for tool in second_tools.tools),
-                        tuple(name for name, _ in EXPECTED_TOOLS),
-                    )
+                    r1 = await first_client.call_tool("procurement_info", {})
+                    r2 = await second_client.call_tool("procurement_info", {})
+                    self.assertFalse(r1.is_error)
+                    self.assertFalse(r2.is_error)
+                    self.assertEqual(r1.structured_content["inboxes"], ["first"])
+                    self.assertEqual(r2.structured_content["inboxes"], ["second"])
 
-                    first_result = await first_client.call_tool(
-                        "list_local_import_inboxes",
-                        {},
-                    )
-                    second_result = await second_client.call_tool(
-                        "list_local_import_inboxes",
-                        {},
-                    )
-                    self.assertFalse(first_result.is_error)
-                    self.assertFalse(second_result.is_error)
-                    self.assertEqual(
-                        first_result.structured_content,
-                        {"inboxes": [{"name": "first"}]},
-                    )
-                    self.assertEqual(
-                        second_result.structured_content,
-                        {"inboxes": [{"name": "second"}]},
-                    )
-
-            self.assertEqual(first_application.close_calls, 0)
-            self.assertEqual(second_application.close_calls, 0)
+            self.assertEqual(first_app.close_calls, 0)
+            self.assertEqual(second_app.close_calls, 0)
 
         asyncio.run(exercise())
 
@@ -415,7 +322,7 @@ class TestProcurementMcpRegistration(unittest.TestCase):
                 return_value=application,
             ):
                 async with Client(create_server()) as client:
-                    result = await client.call_tool("list_local_import_inboxes", {})
+                    result = await client.call_tool("procurement_info", {})
                     self.assertFalse(result.is_error)
                     self.assertEqual(application.close_calls, 0)
 

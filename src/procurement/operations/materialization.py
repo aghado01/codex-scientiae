@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from jsonl_engine.deposit import DepositResult
 from procurement.domain.acquisition.receipts import (
@@ -18,7 +19,7 @@ from procurement.domain.materialization import (
     SourceMaterializationRequest,
     SourceMaterializationResult,
 )
-from procurement.domain.metadata import DepositMetadataBundle
+from procurement.domain.metadata import ArtifactReference, DepositMetadataBundle
 from procurement.domain.works import WorkIdentityAnchor
 from procurement.source.contracts import ArchiveLimits, LatexSourceError, SourceArchiveError
 from procurement.source.extraction import SourceArchiveExtractor
@@ -88,6 +89,7 @@ class SourceMaterializationService:
             self._read_acquisition,
             request.catalog,
             request.acquisition_slug,
+            request.adopt_unreceipted,
         )
         _, receipt_pdf, receipt_html = self._forms(manifest)
         existing = await self._run_sync(
@@ -133,6 +135,8 @@ class SourceMaterializationService:
                     )
                 except (MetadataError, ProviderError, ValueError):
                     metadata = None
+        elif request.metadata_mode == "local":
+            metadata = existing.metadata if existing is not None else None
 
         return await self._run_sync(
             self._materialize,
@@ -147,7 +151,9 @@ class SourceMaterializationService:
         task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
         return await await_boundary(task)
 
-    def _read_acquisition(self, catalog: str, slug: str) -> AcquisitionManifest:
+    def _read_acquisition(
+        self, catalog: str, slug: str, adopt_unreceipted: bool = False
+    ) -> AcquisitionManifest:
         with self._deposits.transaction(catalog, slug, create=False) as item:
             if item is None:
                 raise SourceMaterializationError(
@@ -156,13 +162,77 @@ class SourceMaterializationService:
             acq = AcquisitionItem(item.publication_root, slug)
             manifest = acq.recover(acq.read_manifest())
             if manifest is None:
-                raise SourceMaterializationError(
-                    f"acquisition item has no acquisition.json receipt: '{item.directory}'"
-                )
+                if not adopt_unreceipted:
+                    raise SourceMaterializationError(
+                        f"acquisition item has no acquisition.json receipt: '{item.directory}'"
+                    )
+                manifest = self._adopt_bare_leaf(acq, slug)
             self._forms(manifest)
             for form in manifest.forms:
                 acq.validate_form(form)
             return manifest
+
+    def _adopt_bare_leaf(self, acq: AcquisitionItem, slug: str) -> AcquisitionManifest:
+        """Create an adopted acquisition.json from canonical unreceipted files in a bare leaf."""
+        forms: list[AcquiredArtifact] = []
+        for candidate in (f"{slug}.tar.gz", f"arXiv-{slug}.tar.gz"):
+            if acq.exists(acq.artifact_path(candidate)):
+                forms.append(
+                    adopt_existing_artifact(
+                        acq,
+                        kind="source",
+                        target_leaf=candidate,
+                        media_type="application/gzip",
+                        payload_kind="gzip",
+                        minimum_bytes=18,
+                        maximum_bytes=self._extractor.limits.max_archive_bytes,
+                        maximum_expanded_source_bytes=self._extractor.limits.max_extracted_bytes,
+                    )
+                )
+                break
+        pdf_leaf = f"{slug}.pdf"
+        if acq.exists(acq.artifact_path(pdf_leaf)):
+            forms.append(
+                adopt_existing_artifact(
+                    acq,
+                    kind="pdf",
+                    target_leaf=pdf_leaf,
+                    media_type="application/pdf",
+                    payload_kind="pdf",
+                    minimum_bytes=5,
+                    maximum_bytes=self._pdf_bytes,
+                    maximum_expanded_source_bytes=1,
+                )
+            )
+        html_leaf = f"{slug}-html"
+        if acq.exists(acq.artifact_path(html_leaf)):
+            forms.append(
+                adopt_existing_artifact(
+                    acq,
+                    kind="html",
+                    target_leaf=html_leaf,
+                    media_type=HTML_TREE_FORMAT,
+                    payload_kind="html",
+                    minimum_bytes=16,
+                    maximum_bytes=self._html_bytes,
+                    maximum_expanded_source_bytes=1,
+                )
+            )
+        if not forms:
+            raise SourceMaterializationError(
+                f"bare leaf has no adoptable canonical artifact forms: '{acq.directory}'"
+            )
+        manifest = AcquisitionManifest(
+            slug=slug,
+            artifact=ArtifactReference(
+                provider="manual-import",
+                identifier=slug,
+                provider_roles=("artifact-access",),
+            ),
+            forms=tuple(forms),
+        )
+        acq.publish_manifest(manifest)
+        return manifest
 
     @staticmethod
     def _forms(
@@ -322,7 +392,7 @@ class SourceMaterializationService:
                         "resolved API metadata does not match the requested "
                         "bibliographic identity"
                     )
-            elif request.metadata_mode == "best-effort":
+            elif request.metadata_mode in ("best-effort", "local"):
                 if existing is not None and existing.metadata is not None:
                     metadata = existing.metadata
             elif metadata is not None:
@@ -330,6 +400,11 @@ class SourceMaterializationService:
                     "metadata-free publication received an API metadata bundle"
                 )
 
+            effective_anchor = (
+                metadata.identity_anchor
+                if request.metadata_mode == "local" and metadata is not None
+                else request.identity_anchor
+            )
             return self._publish(
                 item,
                 acq,
@@ -341,7 +416,7 @@ class SourceMaterializationService:
                 html_form,
                 html_source,
                 metadata,
-                identity_anchor=request.identity_anchor,
+                identity_anchor=effective_anchor,
                 main_tex=request.main_tex or "",
                 overwrite=request.rebuild,
                 strict_latex=request.strict_latex,
@@ -463,6 +538,7 @@ class SourceMaterializationService:
                     publication_root=item.publication_root,
                     overwrite=overwrite,
                 )
+                self._apply_curated_metadata(item, deposit)
                 item.assert_current()
                 acq.assert_current()
                 return SourceMaterializationResult(
@@ -523,6 +599,7 @@ class SourceMaterializationService:
             overwrite=overwrite,
             validation_status=validation_status,
         )
+        self._apply_curated_metadata(item, deposit)
         item.assert_current()
         acq.assert_current()
         return SourceMaterializationResult(
@@ -545,6 +622,46 @@ class SourceMaterializationService:
             entrypoint=None,
             metadata_route=metadata_route,
         )
+
+    @staticmethod
+    def _apply_curated_metadata(item: SourceDepositItem, deposit: DepositResult) -> None:
+        """Overlay curated bibliographic fields onto article.json while preserving API evidence."""
+        curated = item.read_curated_metadata()
+        if curated is None:
+            return
+        article = item.read_article()
+        if article is None:
+            return
+        curated_bytes = item.curated_metadata_path.read_bytes()
+        curated_sha256 = hashlib.sha256(curated_bytes).hexdigest()
+        existing_evidence = article.get("evidence", {}).get("curated_metadata")
+        if (
+            deposit.status == "already-deposited"
+            and isinstance(existing_evidence, dict)
+            and existing_evidence.get("sha256") == curated_sha256
+        ):
+            return
+
+        updated = dict(article)
+        for field in ("title", "authors", "abstract", "journal", "published"):
+            if field in curated and curated[field] is not None:
+                updated[field] = curated[field]
+        identifiers = dict(updated.get("identifiers") or {})
+        for id_field in ("doi", "arxiv", "arxiv_versioned", "isbn"):
+            if id_field in curated and curated[id_field] is not None:
+                identifiers[id_field] = curated[id_field]
+        updated["identifiers"] = identifiers
+        evidence = dict(updated.get("evidence") or {})
+        evidence["curated_metadata"] = {
+            "path": item.curated_metadata_path.name,
+            "bytes": len(curated_bytes),
+            "sha256": curated_sha256,
+            "provenance": curated.get("provenance", "curated"),
+            "updated_utc": curated.get("updated_utc"),
+        }
+        updated["evidence"] = evidence
+        validated = item._article.validate_record(updated)
+        item._article.publish(validated, overwrite=True)
 
     @staticmethod
     def _assert_declared_identity(

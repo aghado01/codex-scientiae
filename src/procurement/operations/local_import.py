@@ -54,6 +54,7 @@ class LocalImportRequest(DomainModel):
         json_schema_extra={"pattern": PORTABLE_LEAF_PATTERN},
     )
     catalog: str | None = None
+    cleanup: bool = False
 
     @field_validator("inbox", "leaf", "deposit_slug", mode="before")
     @classmethod
@@ -148,6 +149,114 @@ class LocalImportService:
         return LocalImportInboxCatalog(
             inboxes=tuple(LocalImportInbox(name=name) for name in self.inbox_names)
         )
+
+    async def stage_path(
+        self,
+        source_path: str | Path,
+        *,
+        deposit_slug: str,
+        catalog: str | None = None,
+        cleanup: bool = False,
+    ) -> AcquisitionResult:
+        """Stage one direct local file path (CLI use) with optional post-verify cleanup."""
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(
+            None,
+            partial(
+                self._stage_path,
+                Path(source_path),
+                deposit_slug=validate_deposit_slug(deposit_slug),
+                catalog=validate_catalog_destination(catalog) if catalog is not None else None,
+                cleanup=cleanup,
+            ),
+        )
+        return await await_boundary(future)
+
+    def _stage_path(
+        self,
+        source: Path,
+        *,
+        deposit_slug: str,
+        catalog: str | None,
+        cleanup: bool,
+    ) -> AcquisitionResult:
+        resolved = source.resolve()
+        info = os.stat(source, follow_symlinks=False)
+        if is_link_or_reparse(info) or not stat.S_ISREG(info.st_mode):
+            raise AcquisitionError(f"local source must be a regular physical file: '{source}'")
+        with PinnedPublicationRoot(str(resolved.parent)) as parent_root:
+            artifact = ArtifactReference(
+                provider="manual-import",
+                identifier=deposit_slug,
+                provider_roles=("artifact-access",),
+            )
+            store = store_for_catalog(self._store, catalog, catalogs=self._catalogs)
+            with store.transaction(deposit_slug) as item:
+                manifest = item.recover(item.read_manifest())
+                if manifest is not None and manifest.artifact != artifact:
+                    raise AcquisitionConflictError(
+                        "acquisition item identity conflicts with the staged local file"
+                    )
+                partial = item.private_download_path()
+                try:
+                    kind, size, digest = _copy_import_candidate(
+                        parent_root,
+                        resolved,
+                        item.publication_root,
+                        partial,
+                        source_maximum=self._limits.source_bytes,
+                        pdf_maximum=self._limits.pdf_bytes,
+                    )
+                    if kind == "source":
+                        validate_gzip_payload(
+                            partial,
+                            maximum_expanded_bytes=self._limits.expanded_source_bytes,
+                            publication_root=item.publication_root,
+                        )
+                        target_leaf = f"{deposit_slug}.tar.gz"
+                        media_type = "application/gzip"
+                    else:
+                        validate_pdf_payload(partial, publication_root=item.publication_root)
+                        target_leaf = f"{deposit_slug}.pdf"
+                        media_type = "application/pdf"
+                    form = AcquiredArtifact(
+                        kind=kind,
+                        path=target_leaf,
+                        format=media_type,
+                        bytes=size,
+                        sha256=digest,
+                        custody="local-import",
+                        local_import=LocalImportProvenance(
+                            inbox="local-path",
+                            leaf=resolved.name,
+                            imported_at=datetime.now(timezone.utc),
+                        ),
+                    )
+                    item.write_journal(artifact, partial, form)
+                    item.publish_download(partial, form)
+                    incoming = AcquisitionManifest(
+                        slug=deposit_slug,
+                        artifact=artifact,
+                        forms=(form,),
+                    )
+                    manifest = collate_acquisition(manifest, incoming)
+                    item.publish_manifest(manifest)
+                    item.delete_journal()
+                    for value in manifest.forms:
+                        item.validate_form(value)
+                    if cleanup:
+                        resolved.unlink(missing_ok=True)
+                    return _result(
+                        item,
+                        manifest,
+                        AcquisitionOutcome(kind=kind, status="acquired", path=form.path),
+                    )
+                finally:
+                    if item.exists(partial):
+                        try:
+                            item.unlink(partial)
+                        except OSError:
+                            pass
 
     async def import_artifact(self, request: LocalImportRequest) -> AcquisitionResult:
         """Transfer one stable local file without blocking the caller's event loop."""
@@ -245,6 +354,8 @@ class LocalImportService:
                         label="local-import inbox",
                         error=AcquisitionConflictError,
                     )
+                    if request.cleanup:
+                        source.unlink(missing_ok=True)
                     return _result(
                         item,
                         manifest,
@@ -303,6 +414,8 @@ class LocalImportService:
                     label="local-import inbox",
                     error=AcquisitionConflictError,
                 )
+                if request.cleanup:
+                    source.unlink(missing_ok=True)
                 return _result(
                     item,
                     manifest,

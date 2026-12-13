@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from contextlib import contextmanager
@@ -86,6 +87,7 @@ class SourceDepositItem:
             )
         self.article_path = self.directory / "article.json"
         self.metadata_path = self.directory / f"{self.slug}.api-metadata.json"
+        self.curated_metadata_path = self.directory / f"{self.slug}.curated-metadata.json"
         self.archive_path = self.directory / f"{self.slug}.tar.gz"
         self.pdf_path = self.directory / f"{self.slug}.pdf"
         self.html_path = self.directory / f"{self.slug}-html"
@@ -145,6 +147,7 @@ class SourceDepositItem:
         *,
         artifact: ArtifactReference,
         identity_anchor: WorkIdentityAnchor | None = None,
+        allow_any_anchor: bool = False,
     ) -> DepositMetadataBundle | None:
         """Return canonical API evidence after validating deposit and work identity."""
 
@@ -159,7 +162,7 @@ class SourceDepositItem:
         if (
             bundle.deposit_slug != self.slug
             or not _same_artifact(bundle.artifact, artifact)
-            or bundle.identity_anchor != identity_anchor
+            or (not allow_any_anchor and bundle.identity_anchor != identity_anchor)
         ):
             raise SourceMaterializationError(
                 "existing API metadata bundle does not identify the acquired artifact "
@@ -190,6 +193,7 @@ class SourceDepositItem:
         bundle = self.read_metadata(
             artifact=artifact,
             identity_anchor=identity_anchor,
+            allow_any_anchor=(requested_mode == "local"),
         )
         if article is None:
             if requested_mode == "omit" and bundle is not None:
@@ -206,18 +210,23 @@ class SourceDepositItem:
         article_mode: MetadataMode = (
             "required" if "metadata_resolution" in article["evidence"] else "omit"
         )
-        if requested_mode != "best-effort" and article_mode != requested_mode:
+        if (
+            requested_mode not in ("best-effort", "local")
+            and article_mode != requested_mode
+            and not (rebuild and article_mode == "omit" and requested_mode == "required")
+        ):
             raise SourceMaterializationError(
                 f"existing article.json uses metadata mode {article_mode!r}, not {requested_mode!r}"
             )
-        if article_mode == "omit" and bundle is not None:
+        if article_mode == "omit" and bundle is not None and not rebuild:
             raise SourceMaterializationError(
                 "metadata-free article.json has an unreferenced API metadata bundle"
             )
-        if article_mode == "required" and bundle is None:
+        if article_mode == "required" and bundle is None and not rebuild:
             raise SourceMaterializationError(
                 "existing metadata-backed article.json has no canonical API metadata bundle"
             )
+        effective_mode: MetadataMode = "required" if bundle is not None else "omit"
         article_has_pdf = any(
             form.get("role") == "pdf-source" for form in article["source_forms"]
         )
@@ -241,9 +250,88 @@ class SourceDepositItem:
         self.assert_current()
         return ExistingSourceDeposit(
             article_present=True,
-            metadata_mode=article_mode,
+            metadata_mode=effective_mode,
             metadata=bundle,
         )
+
+    def read_curated_metadata(self) -> dict[str, Any] | None:
+        """Read ``<slug>.curated-metadata.json`` if present."""
+        self.assert_current()
+        if not self.publication_root.lexists(self.curated_metadata_path):
+            return None
+        try:
+            raw = self.curated_metadata_path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise SourceMaterializationError(
+                f"curated metadata file is not valid UTF-8 JSON: '{self.curated_metadata_path}'"
+            ) from exc
+        if not isinstance(data, dict):
+            raise SourceMaterializationError(
+                f"curated metadata file must be a JSON object: '{self.curated_metadata_path}'"
+            )
+        return data
+
+    def publish_curated_metadata(
+        self,
+        payload: dict[str, Any],
+        *,
+        overwrite: bool = True,
+    ) -> Path:
+        """Atomically persist ``<slug>.curated-metadata.json`` inside the locked leaf."""
+        self.assert_current()
+        stage = temp_write_path(str(self.curated_metadata_path))
+        serialized = (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
+        ).encode("utf-8")
+        Path(stage).write_bytes(serialized)
+        try:
+            self.publication_root.publish(stage, self.curated_metadata_path, overwrite=overwrite)
+        except BaseException:
+            if os.path.lexists(stage):
+                os.unlink(stage)
+            raise
+        return self.curated_metadata_path
+
+    def replace_metadata(
+        self,
+        bundle: DepositMetadataBundle,
+        *,
+        artifact: ArtifactReference,
+        identity_anchor: WorkIdentityAnchor | None = None,
+        overwrite: bool = False,
+    ) -> DepositMetadataBundle:
+        """Publish or explicitly overwrite ``<slug>.api-metadata.json``."""
+        if not overwrite:
+            return self.publish_metadata(
+                bundle,
+                artifact=artifact,
+                identity_anchor=identity_anchor,
+            )
+        if (
+            bundle.deposit_slug != self.slug
+            or not _same_artifact(bundle.artifact, artifact)
+            or bundle.identity_anchor != identity_anchor
+        ):
+            raise SourceMaterializationError(
+                "collected API metadata bundle does not identify the acquired artifact "
+                "and requested bibliographic identity"
+            )
+        try:
+            self._metadata.publish(bundle, overwrite=True)
+        except (JsonDocumentError, OSError, PublicationError, RuntimeError, ValueError) as exc:
+            raise SourceMaterializationError(
+                f"API metadata bundle could not be published: '{self.metadata_path}'"
+            ) from exc
+        published = self.read_metadata(
+            artifact=artifact,
+            identity_anchor=identity_anchor,
+        )
+        if published is None:
+            raise SourceMaterializationError(
+                f"API metadata bundle was not published: '{self.metadata_path}'"
+            )
+        return published
 
     def publish_metadata(
         self,

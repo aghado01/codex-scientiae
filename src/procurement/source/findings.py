@@ -174,21 +174,13 @@ def build_form_findings(
     has_html: bool,
     latex_error: str | None = None,
 ) -> dict[str, Any]:
-    """Build probe-ledger findings for non-LaTeX or LaTeX-fallback article deposits."""
+    """Build tri-state probe-ledger findings for non-LaTeX or LaTeX-fallback deposits."""
 
     checks: list[dict[str, Any]] = []
     if has_pdf:
         checks.append({"name": "pdf-receipt-verified", "outcome": "passed"})
     if has_html:
         checks.append({"name": "html-tree-verified", "outcome": "passed"})
-    if latex_error is not None:
-        checks.append(
-            {
-                "name": "latex-source-materialization",
-                "outcome": "failed",
-                "reason": latex_error,
-            }
-        )
     if not checks:
         checks.append(
             {
@@ -197,10 +189,19 @@ def build_form_findings(
                 "reason": "no form-specific probes recorded",
             }
         )
-    return {
+    result: dict[str, Any] = {
         "checks": checks,
         "package_control_files": [],
     }
+    if latex_error is not None:
+        result["attempted_forms"] = [
+            {
+                "form": "latex-source",
+                "status": "failed",
+                "reason": latex_error,
+            }
+        ]
+    return result
 
 
 __all__ = ["build_form_findings", "build_source_findings"]

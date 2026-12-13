@@ -120,7 +120,7 @@ def _pick_source_form(
         raise InventoryPlanError(f"{label}: article manifest has no source_forms")
 
     if source_role == "any":
-        preferred = ("latex-source-tree", "pdf-source", "html-source-tree")
+        preferred = ("latex-source-tree", "pdf-source", "html-source")
         for role in preferred:
             for form in forms:
                 if isinstance(form, Mapping) and form.get("role") == role:
@@ -163,7 +163,17 @@ def _article_from_record(
 
     if from_inventory:
         source_path = (base_dir / rel_form).resolve()
-        article_dir = source_path.parent
+        raw_address = record.get("address")
+        if isinstance(raw_address, str) and raw_address.strip():
+            rel_addr = Path(*raw_address.replace("\\", "/").split("/"))
+            if rel_addr.is_absolute() or ".." in rel_addr.parts:
+                raise InventoryPlanError(
+                    f"{manifest_source}:{slug}: unsafe inventory address {raw_address!r}"
+                )
+            addr_path = (base_dir / rel_addr).resolve()
+            article_dir = addr_path if addr_path.is_dir() else source_path.parent
+        else:
+            article_dir = source_path.parent
     else:
         article_dir = base_dir.resolve()
         source_path = (article_dir / rel_form).resolve()
@@ -261,7 +271,7 @@ def discover_articles(
                         source_role=source_role,
                         manifest_source=str(manifest_path),
                     )
-                    key = os.path.normcase(str(article.article_dir))
+                    key = os.path.normcase(str(article.source_tree))
                     if key not in seen_dirs:
                         seen_dirs.add(key)
                         discovered.append(article)
@@ -280,7 +290,7 @@ def discover_articles(
                     source_role=source_role,
                     manifest_source=str(manifest_path),
                 )
-                key = os.path.normcase(str(article.article_dir))
+                key = os.path.normcase(str(article.source_tree))
                 if key not in seen_dirs:
                     seen_dirs.add(key)
                     discovered.append(article)

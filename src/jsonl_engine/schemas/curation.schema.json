@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "codex-scientiae/curation/0.1",
+  "title": "Codex Scientiae durable curation entry",
+  "description": "Durable bibliographic metadata keyed by artifact content SHA-256, stored independently of regenerable inventory.jsonl projections.",
+  "type": "object",
+  "required": [
+    "schema",
+    "sha256",
+    "provenance",
+    "updated_utc"
+  ],
+  "x-identity": [
+    "/sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "codex-scientiae/curation/0.1"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "provenance": {
+      "enum": [
+        "provider-confirmed",
+        "curated",
+        "legacy-adopted"
+      ]
+    },
+    "provider": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "updated_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "abstract": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "journal": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "year": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "default": null
+    },
+    "published": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "doi": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "arxiv": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "arxiv_versioned": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "isbn": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "notes": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  },
+  "additionalProperties": false
+}

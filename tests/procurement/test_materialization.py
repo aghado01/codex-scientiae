@@ -1345,8 +1345,14 @@ def test_latex_failure_falls_back_to_pdf_unless_strict_latex(layout: Layout) -> 
     assert [form["role"] for form in article["source_forms"]] == ["pdf-source"]
     assert article["validation"]["status"] == "partial"
     assert article["validation"]["publication"] == "published-forms"
-    probes = {item["name"]: item for item in article["validation"]["checks"]}
-    assert probes["latex-source-materialization"]["outcome"] == "failed"
+    attempted = article["validation"]["attempted_forms"]
+    assert len(attempted) == 1
+    assert attempted[0]["form"] == "latex-source"
+    assert attempted[0]["status"] == "failed"
+    assert all(
+        item["outcome"] in {"passed", "not-applicable", "waived"}
+        for item in article["validation"]["checks"]
+    )
 
 
 def test_best_effort_metadata_falls_back_to_metadata_free_deposit(

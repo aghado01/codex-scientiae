@@ -10,7 +10,7 @@ from jsonl_engine import JsonlStore, JsonReaderError
 from jsonl_engine.kinds import DuplicateEntry, InventoryRegistry, SchemaRegistry
 from jsonl_engine.schemas import get_schema_catalog
 
-from jsonl_test_support import article
+from jsonl_test_support import article, inventory_entry
 
 
 def _sha(path: str) -> str:
@@ -27,15 +27,15 @@ class TestRegistrySemantics(unittest.TestCase):
     def test_rows_are_emitted_in_canonical_key_order(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = InventoryRegistry(target_dir=tmpdir)
-            path = registry.rebuild([article(s) for s in ("c", "a", "b")])
+            path = registry.rebuild([inventory_entry(s) for s in ("c", "a", "b")])
             _, rows = _rows(path)
-            self.assertEqual(["a", "b", "c"], [r["slug"] for r in rows])
+            self.assertEqual(["a", "b", "c"], [r["address"] for r in rows])
 
     def test_the_same_population_produces_the_same_bytes_in_any_order(self):
         """The property the whole category exists for."""
         with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
-            forward = [article(s) for s in ("a", "b", "c")]
-            shuffled = [article(s) for s in ("b", "c", "a")]
+            forward = [inventory_entry(s) for s in ("a", "b", "c")]
+            shuffled = [inventory_entry(s) for s in ("b", "c", "a")]
             first = InventoryRegistry(target_dir=d1).rebuild(forward)
             second = InventoryRegistry(target_dir=d2).rebuild(shuffled)
             self.assertEqual(_sha(first), _sha(second))
@@ -44,7 +44,7 @@ class TestRegistrySemantics(unittest.TestCase):
         """created_at would defeat reproducibility; the .sig records the write instead."""
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = InventoryRegistry(target_dir=tmpdir)
-            path = registry.rebuild([article()])
+            path = registry.rebuild([inventory_entry()])
             header, _ = _rows(path)
             self.assertNotIn("created_at", header)
             self.assertIn("created_at", JsonlStore(path).read_sig())
@@ -53,16 +53,16 @@ class TestRegistrySemantics(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = InventoryRegistry(target_dir=tmpdir)
             with self.assertRaises(DuplicateEntry) as caught:
-                registry.rebuild([article("dup"), article("dup")])
-            self.assertIn("'/slug': 'dup'", str(caught.exception))
+                registry.rebuild([inventory_entry("dup"), inventory_entry("dup")])
+            self.assertIn("'/address': 'dup'", str(caught.exception))
 
     def test_the_header_declares_the_population(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = InventoryRegistry(target_dir=tmpdir)
-            path = registry.rebuild([article(s) for s in ("a", "b")])
+            path = registry.rebuild([inventory_entry(s) for s in ("a", "b")])
             header, _ = _rows(path)
             self.assertEqual("inventory", header["kind"])
-            self.assertEqual(["/slug"], header["identity"])
+            self.assertEqual(["/address"], header["identity"])
             self.assertEqual(2, header["count"])
 
     def test_accumulating_into_a_registry_is_refused(self):
@@ -70,7 +70,7 @@ class TestRegistrySemantics(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = InventoryRegistry(target_dir=tmpdir)
             for call in (
-                lambda: registry.add(article()),
+                lambda: registry.add(inventory_entry()),
                 registry.write,
                 registry.open_writer,
             ):
@@ -82,11 +82,11 @@ class TestRegistrySemantics(unittest.TestCase):
     def test_open_store_validates_header_and_payload_with_their_own_schemas(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = InventoryRegistry(target_dir=tmpdir)
-            registry.rebuild([article("a"), article("b")])
+            registry.rebuild([inventory_entry("a"), inventory_entry("b")])
 
             header, *rows = list(registry.open_store())
             self.assertEqual("inventory", header["kind"])
-            self.assertEqual(["a", "b"], [row["slug"] for row in rows])
+            self.assertEqual(["a", "b"], [row["address"] for row in rows])
 
     def test_open_store_rejects_foreign_header_identity_at_the_declaring_field(self):
         with tempfile.TemporaryDirectory() as tmpdir:
