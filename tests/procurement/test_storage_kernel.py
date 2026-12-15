@@ -191,6 +191,33 @@ class TestProcurementRootCatalog(unittest.TestCase):
                     local_inboxes={"manual": catalog},
                 )
 
+    def test_staging_may_share_one_default_catalog_but_not_two_or_inbox(self) -> None:
+        with tempfile.TemporaryDirectory() as parent:
+            staging = os.path.join(parent, "staging")
+            os.mkdir(staging)
+            roots = ProcurementRootCatalog(
+                staging,
+                article_catalogs={"staging": staging},
+                local_inboxes={},
+            )
+            with roots:
+                self.assertIs(
+                    roots.staging.publication_root,
+                    roots.resolve(ConfiguredRootKind.ARTICLE_CATALOG, "staging").publication_root,
+                )
+            with self.assertRaisesRegex(ConfiguredRootError, "must not alias"):
+                ProcurementRootCatalog(
+                    staging,
+                    article_catalogs={"a": staging, "b": staging},
+                    local_inboxes={},
+                )
+            with self.assertRaisesRegex(ConfiguredRootError, "must not alias"):
+                ProcurementRootCatalog(
+                    staging,
+                    article_catalogs={"staging": staging},
+                    local_inboxes={"manual": staging},
+                )
+
     def test_failed_open_releases_roots_opened_before_the_failure(self) -> None:
         with tempfile.TemporaryDirectory() as parent:
             staging = os.path.join(parent, "staging")

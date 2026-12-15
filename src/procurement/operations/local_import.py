@@ -130,8 +130,6 @@ class LocalImportService:
             if key in configured:
                 raise AcquisitionError(f"duplicate local-import inbox name: {canonical!r}")
             configured[key] = descriptor
-        if not configured:
-            raise AcquisitionError("at least one local-import inbox is required")
         self._inboxes = configured
         self._store = store
         self._catalogs = catalogs

@@ -51,6 +51,15 @@ class _RootDefinition:
     path: str
 
 
+def _aliasing_allowed(first: _RootDefinition, second: _RootDefinition) -> bool:
+    """Allow acquisition staging to share one default deposit shelf directory."""
+
+    return {first.kind, second.kind} == {
+        ConfiguredRootKind.STAGING,
+        ConfiguredRootKind.ARTICLE_CATALOG,
+    }
+
+
 class ProcurementRootCatalog:
     """Open and retain every configured procurement root for one application lifetime."""
 
@@ -83,18 +92,19 @@ class ProcurementRootCatalog:
             )
         )
 
-        path_keys: dict[str, _RootDefinition] = {}
+        path_keys: dict[str, list[_RootDefinition]] = {}
         for definition in definitions:
             key = os.path.normcase(definition.path)
-            prior = path_keys.get(key)
-            if prior is not None:
-                raise ConfiguredRootError(
-                    "configured roots must not alias one lexical directory: "
-                    f"{prior.kind.value}/{prior.name} and "
-                    f"{definition.kind.value}/{definition.name} both name "
-                    f"'{definition.path}'"
-                )
-            path_keys[key] = definition
+            priors = path_keys.setdefault(key, [])
+            for prior in priors:
+                if not _aliasing_allowed(prior, definition):
+                    raise ConfiguredRootError(
+                        "configured roots must not alias one lexical directory: "
+                        f"{prior.kind.value}/{prior.name} and "
+                        f"{definition.kind.value}/{definition.name} both name "
+                        f"'{definition.path}'"
+                    )
+            priors.append(definition)
 
         self._definitions = tuple(definitions)
         self._stack: ExitStack | None = None
@@ -119,7 +129,7 @@ class ProcurementRootCatalog:
         kind: ConfiguredRootKind,
         values: Mapping[str, str | Path],
     ) -> list[_RootDefinition]:
-        if not values:
+        if not values and kind is ConfiguredRootKind.ARTICLE_CATALOG:
             raise ConfiguredRootError(f"at least one {kind.value} root is required")
         configured: dict[str, _RootDefinition] = {}
         for name, path in values.items():
@@ -152,19 +162,32 @@ class ProcurementRootCatalog:
             raise ConfiguredRootError("configured root catalog is already open")
         stack = ExitStack()
         descriptors: dict[tuple[ConfiguredRootKind, str], ConfiguredRootDescriptor] = {}
-        physical: dict[tuple[int, ...], _RootDefinition] = {}
+        physical: dict[tuple[int, ...], list[_RootDefinition]] = {}
+        opened_by_path: dict[str, tuple[_RootDefinition, PinnedPublicationRoot]] = {}
+        opened_by_identity: dict[tuple[int, ...], PinnedPublicationRoot] = {}
         try:
             for definition in self._definitions:
-                root = stack.enter_context(PinnedPublicationRoot(definition.path))
+                path_key = os.path.normcase(definition.path)
+                reused = opened_by_path.get(path_key)
+                if reused is not None and _aliasing_allowed(reused[0], definition):
+                    root = reused[1]
+                else:
+                    root = stack.enter_context(PinnedPublicationRoot(definition.path))
                 identity = root.identity
-                prior = physical.get(identity)
-                if prior is not None:
-                    raise ConfiguredRootError(
-                        "configured roots must not alias one physical directory generation: "
-                        f"{prior.kind.value}/{prior.name} and "
-                        f"{definition.kind.value}/{definition.name}"
-                    )
-                physical[identity] = definition
+                priors = physical.setdefault(identity, [])
+                for prior in priors:
+                    if not _aliasing_allowed(prior, definition):
+                        raise ConfiguredRootError(
+                            "configured roots must not alias one physical directory generation: "
+                            f"{prior.kind.value}/{prior.name} and "
+                            f"{definition.kind.value}/{definition.name}"
+                        )
+                if identity in opened_by_identity:
+                    root = opened_by_identity[identity]
+                else:
+                    opened_by_identity[identity] = root
+                priors.append(definition)
+                opened_by_path.setdefault(path_key, (definition, root))
                 descriptors[(definition.kind, definition.name.casefold())] = (
                     ConfiguredRootDescriptor(
                         kind=definition.kind,
@@ -178,7 +201,9 @@ class ProcurementRootCatalog:
             stack.close()
             raise
         self._descriptor_map = descriptors
-        self._physical = physical
+        self._physical = {
+            identity: defs[0] for identity, defs in physical.items()
+        }
         self._stack = stack
         return self
 

@@ -78,7 +78,8 @@ class AcquisitionSettings(BaseModel):
 
     staging_root: str = Field(min_length=1)
     catalogs: tuple[CatalogSettings, ...]
-    local_inboxes: tuple[LocalInboxSettings, ...]
+    local_inboxes: tuple[LocalInboxSettings, ...] = ()
+    rate_clock_path: str | None = None
     lock_timeout_seconds: float = Field(default=60.0, gt=0)
     limits: ArtifactLimitSettings
 
@@ -87,16 +88,37 @@ class AcquisitionSettings(BaseModel):
         """Return configured shelves (canonical alias for catalogs)."""
         return self.catalogs
 
+    @property
+    def default_shelf(self) -> str:
+        """Return the logical name of the default deposit shelf."""
+        for shelf in self.catalogs:
+            if shelf.path == self.staging_root:
+                return shelf.name
+        return self.catalogs[0].name
+
     @model_validator(mode="before")
     @classmethod
     def _accept_shelves_key(cls, value: object) -> object:
         if not isinstance(value, dict):
             return value
-        has_shelves = "shelves" in value
-        has_catalogs = "catalogs" in value
-        if not has_shelves:
-            return value
         normalized = dict(value)
+        if "default_shelf" in normalized:
+            raw_default = normalized.pop("default_shelf")
+            if not isinstance(raw_default, str) or not raw_default.strip():
+                raise ValueError("default_shelf must be a non-empty relative path")
+            cleaned_default = raw_default.strip().rstrip("/")
+            if not cleaned_default or "\\" in cleaned_default:
+                raise ValueError("default_shelf must be a forward-slash relative path")
+            leaf_name = cleaned_default.rsplit("/", 1)[-1]
+            if "staging_root" not in normalized:
+                normalized["staging_root"] = cleaned_default
+            if "shelves" not in normalized and "catalogs" not in normalized:
+                normalized["catalogs"] = [{"name": leaf_name, "path": cleaned_default}]
+
+        has_shelves = "shelves" in normalized
+        has_catalogs = "catalogs" in normalized
+        if not has_shelves:
+            return normalized
         shelves = normalized.pop("shelves")
         if has_catalogs and normalized["catalogs"] != shelves:
             raise ValueError(
@@ -113,8 +135,6 @@ class AcquisitionSettings(BaseModel):
         if len(catalogs) != len(set(catalogs)):
             raise ValueError("catalog names must be unique")
         inboxes = [inbox.name.casefold() for inbox in self.local_inboxes]
-        if not inboxes:
-            raise ValueError("acquisition settings require at least one local inbox")
         if len(inboxes) != len(set(inboxes)):
             raise ValueError("local inbox names must be unique")
         return self

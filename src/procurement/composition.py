@@ -102,12 +102,14 @@ def build_application(
         ) from exc
 
     secrets = secrets or RuntimeSecrets.from_environment()
-    http = http or HttpClient(
-        rate_limiter=RateLimiter(
-            state_path=default_rate_clock_path(root),
-            lock_timeout=settings.acquisition.lock_timeout_seconds,
-        ),
-    )
+    if http is None:
+        rate_clock = _resolve_rate_clock_path(root, settings.acquisition.rate_clock_path)
+        http = HttpClient(
+            rate_limiter=RateLimiter(
+                state_path=rate_clock,
+                lock_timeout=settings.acquisition.lock_timeout_seconds,
+            ),
+        )
     try:
         provider_catalog = factories.build(
             settings.providers,
@@ -290,8 +292,6 @@ def _validate_composition_settings(
         raise ConfigurationError("acquisition catalog names must be unique")
 
     inboxes = [inbox.name.casefold() for inbox in settings.acquisition.local_inboxes]
-    if not inboxes:
-        raise ConfigurationError("acquisition settings require at least one local inbox")
     if len(inboxes) != len(set(inboxes)):
         raise ConfigurationError("acquisition local inbox names must be unique")
 
@@ -322,6 +322,28 @@ def _resolve_workspace_root(value: str | Path | None) -> Path:
             f"procurement workspace root must not traverse a link: '{requested}'"
         )
     return resolved
+
+
+def _resolve_rate_clock_path(root: Path, configured: str | None) -> Path:
+    """Resolve the HTTP rate-clock file with env override, config setting, then workspace default."""
+
+    if os.environ.get("CDXSCI_PROCUREMENT_RATE_CLOCK", "").strip():
+        return default_rate_clock_path(root)
+    if configured is None:
+        return default_rate_clock_path(root)
+    relative = Path(configured)
+    if relative.is_absolute() or "\\" in configured or not configured.strip():
+        raise ConfigurationError(
+            f"rate_clock_path must be a non-empty relative path: {configured!r}"
+        )
+    lexical = (root / relative).absolute()
+    try:
+        lexical.relative_to(root)
+    except ValueError as exc:
+        raise ConfigurationError(
+            f"rate_clock_path escapes the workspace: {configured!r}"
+        ) from exc
+    return lexical
 
 
 def _resolve_configured_directory(

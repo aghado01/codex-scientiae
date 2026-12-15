@@ -314,3 +314,35 @@ class TestCompositionValidation(unittest.TestCase):
             with mock.patch.dict(os.environ, {"CDXSCI_PROCUREMENT_CONFIG": str(env_file)}):
                 env_loaded = load_settings(workspace_root=corpus)
             self.assertEqual(("env_shelf",), tuple(s.name for s in env_loaded.acquisition.shelves))
+
+    def test_plugin_default_shelf_overlay_shares_staging_and_avoids_artifacts_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            corpus = Path(tmpdir)
+            (corpus / "supellex" / "PDFs").mkdir(parents=True)
+            plugin_dir = corpus / ".agents" / "plugins" / "procurement"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "procurement.json").write_text(
+                json.dumps(
+                    {
+                        "acquisition": {
+                            "default_shelf": "supellex/staging",
+                            "rate_clock_path": ".agents/plugins/procurement/.work/rate-clock.json",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            application = build_application(workspace_root=corpus)
+            try:
+                staging_desc = application.catalogs.resolve("staging")
+                self.assertEqual(application.roots.staging.path, staging_desc.catalog_dir)
+                self.assertIs(
+                    application.roots.staging.publication_root,
+                    staging_desc.publication_root,
+                )
+                self.assertEqual((), application.local_import.inbox_names)
+                dynamic_pdfs = application.catalogs.resolve("supellex/PDFs")
+                self.assertEqual(str((corpus / "supellex" / "PDFs").resolve()), dynamic_pdfs.catalog_dir)
+                self.assertFalse((corpus / "artifacts").exists())
+            finally:
+                asyncio.run(application.close())

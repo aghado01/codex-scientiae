@@ -21,7 +21,15 @@ def _deep_merge(base: dict[str, Any], overlay: Mapping[str, Any]) -> dict[str, A
     for key, value in overlay.items():
         if key == "acquisition" and isinstance(value, Mapping) and isinstance(merged.get(key), dict):
             acq_merged = _deep_merge(merged[key], value)
-            if "shelves" in value and "catalogs" not in value:
+            if "default_shelf" in value:
+                if "staging_root" not in value:
+                    acq_merged.pop("staging_root", None)
+                if "shelves" not in value and "catalogs" not in value:
+                    acq_merged.pop("catalogs", None)
+                    acq_merged.pop("shelves", None)
+                if "local_inboxes" not in value:
+                    acq_merged["local_inboxes"] = []
+            elif "shelves" in value and "catalogs" not in value:
                 acq_merged.pop("catalogs", None)
             elif "catalogs" in value and "shelves" not in value:
                 acq_merged.pop("shelves", None)
@@ -49,7 +57,11 @@ def _resolve_overlay_path(
         return candidate
     if workspace_root is not None:
         root = Path(workspace_root)
-        for relative in ("procurement.json", ".agents/procurement.json"):
+        for relative in (
+            "procurement.json",
+            ".agents/procurement.json",
+            ".agents/plugins/procurement/procurement.json",
+        ):
             candidate = root / relative
             if candidate.is_file():
                 return candidate
