@@ -78,6 +78,8 @@ pydantic-core==2.46.4
     # via pydantic
 pyjwt==2.13.0
     # via mcp
+pypdf==6.21.4
+    # via codex-scientiae
 python-multipart==0.0.32
     # via mcp
 pywin32==312 ; sys_platform == 'win32'
@@ -102,15 +104,11 @@ truststore==0.10.4 ; sys_platform != 'emscripten'
     #   httpx2
 typing-extensions==4.16.0
     # via
-    #   anyio
-    #   httpx2
     #   mcp
     #   mcp-types
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
-    #   referencing
-    #   starlette
     #   typing-inspection
 typing-inspection==0.4.4
     # via

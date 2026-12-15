@@ -21,7 +21,7 @@ build-backend = "hatchling.build"
 name = "codex-scientiae"
 version = "0.1.0"
 description = "Codex Scientiae — Python lane for artifact registries and scholarly procurement"
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = [
     "defusedxml>=0.7,<1",
     "filelock>=3.13,<4",
